@@ -29,7 +29,17 @@ route('GET', '/api/lab/environments', (ctx) => {
   const activeId = (envs.active(p.id) || {}).id || null;
   // Connections shows a checklist: key, Set / Empty, and the value for plain settings only.
   if (ctx.query.view === 'checklist') return { items: envs.list(p.id).map(envs.checklist), activeId };
-  return { items: envs.list(p.id), activeId };
+  // Try an API → Environments: withhold private values so a Save cannot write mask glyphs (••••) back over real secrets.
+  return {
+    items: envs.list(p.id).map((e) => ({
+      ...e,
+      values: envs.normalizeValues(e.values).map((v) => {
+        const hide = v.secret || envs.isPrivate(v.key, v.value);
+        return { ...v, value: hide ? '' : v.value, secret: hide || v.secret };
+      }),
+    })),
+    activeId,
+  };
 });
 
 route('POST', '/api/lab/environments', (ctx) => {

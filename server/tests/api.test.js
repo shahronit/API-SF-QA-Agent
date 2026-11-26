@@ -552,10 +552,23 @@ test('a stored environment file can be edited, overwritten and deleted without e
   assert.doesNotMatch(saved.text, /pw-zzzz-12345|shopper@example\.com/);
   const full = await api('GET', `/api/lab/environments?projectId=${pid}`);
   const stored = Object.fromEntries(full.body.items[0].values.map((v) => [v.key, v.value]));
-  assert.equal(stored.ecom_customer_pw, 'pw-zzzz-12345', 'a kept value is preserved');
-  assert.equal(stored.customer_login, 'shopper@example.com', 'a renamed key keeps its value');
+  assert.equal(stored.ecom_customer_pw, '', 'private values stay blank in the Environments editor payload');
+  assert.equal(stored.customer_login, '', 'e-mail values stay blank in the Environments editor payload');
   assert.equal(stored.username, 'client-one');
   assert.equal(stored.shortCode, 'zzz99999');
+  // Saving the editor again with mask glyphs / blanks must leave the real secrets in place.
+  const keepMask = await api('PUT', `/api/lab/environments/${env.id}?view=checklist`, {
+    values: [
+      { key: 'host', value: 'https://{{shortCode}}.api.shop.example' },
+      { key: 'shortCode', value: 'zzz99999' },
+      { key: 'username', value: 'client-one' },
+      { key: 'ecom_customer_pw', value: '••••••••', secret: true },
+      { key: 'customer_login', value: '' },
+    ],
+  });
+  assert.equal(keepMask.status, 200, keepMask.text.slice(0, 300));
+  assert.equal(row(keepMask.body, 'ecom_customer_pw').set, true, 'mask glyphs do not wipe the stored password');
+  assert.equal(row(keepMask.body, 'customer_login').set, true, 'a blank e-mail field keeps the stored address');
   const noName = await api('PUT', `/api/lab/environments/${env.id}`, { name: '  ' });
   assert.equal(noName.status, 400);
 

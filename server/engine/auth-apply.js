@@ -4,6 +4,8 @@
  * (default / lowpriv / invalid / none). User-chosen Authorization is not stripped.
  */
 const { interpolate } = require('../lib/template');
+const { isMaskedValue } = require('../lib/mask');
+const { isUsableCredential, commerceCredentials } = require('../config');
 
 const SF_MODES = new Set(['default', 'lowpriv', 'invalid', 'none', 'inherit', 'salesforce', 'sf-session']);
 const USER_MODES = new Set(['bearer', 'basic', 'apikey', 'api-key', 'oauth2', 'oauth']);
@@ -251,7 +253,30 @@ async function applyAuth({ auth, authConfig = {}, headers, query, vars, missing,
     return { auth: 'none', skipConnectorAuth: true };
   }
   if (mode === 'basic') {
-    applyBasic(headers, cfg, vars, missing);
+    const filled = resolveBasicCreds(
+      interpolate(String(cfg.username || cfg.user || ''), vars, missing),
+      interpolate(String(cfg.password || cfg.pass || ''), vars, missing),
+      vars,
+      project,
+      target,
+    );
+    if (!filled.user || !filled.pass) {
+      throw Object.assign(new Error('Basic auth credentials were not provided.'), {
+        status: 400,
+        info: {
+          code: 'AUTH_CREDENTIALS_MISSING',
+          title: 'Basic auth credentials were not provided',
+          cause: isSlasTokenTarget(target)
+            ? 'Username/password are empty on the Auth tab and in the active environment.'
+            : 'Username or password is empty.',
+          action: isSlasTokenTarget(target)
+            ? 'Paste the SLAS private client id and secret on the Auth tab, or set username / password (or private_client_id / private_client_secret) on the environment file under Connections.'
+            : 'Fill username and password on the Auth tab.',
+          category: 'configuration',
+        },
+      });
+    }
+    applyBasic(headers, { username: filled.user, password: filled.pass }, vars, missing);
     return { auth: 'none', skipConnectorAuth: true };
   }
   if (mode === 'apikey' || mode === 'api-key') {
@@ -278,7 +303,58 @@ async function applyAuth({ auth, authConfig = {}, headers, query, vars, missing,
 
 function presentCredential(value) {
   const s = String(value || '').trim();
-  return Boolean(s) && !/^\{\{[^}]+\}\}$/.test(s);
+  return Boolean(s) && !/^\{\{[^}]+\}\}$/.test(s) && !isMaskedValue(s);
+}
+
+function isDescription(value, words) {
+  return String(value || '').trim().split(/\s+/).length >= words;
+}
+
+function isSlasTokenTarget(target) {
+  const p = String(target || '');
+  return /\/shopper\/auth\/[^?\s]*\/oauth2\/token/i.test(p)
+    || /\/organizations\/[^/]+\/oauth2\/token/i.test(p)
+    || /\/dw\/oauth2\/access_token/i.test(p);
+}
+
+/** A usable Basic username/password (not empty, not a mask glyph, not a Postman description sentence). */
+function usableBasicPart(value, words) {
+  if (!presentCredential(value) || isDescription(value, words)) return '';
+  return String(value).trim();
+}
+
+/**
+ * Resolve Basic auth for an imported request. For SLAS token calls, empty
+ * {{username}}/{{password}} fall back to private_client_* in the environment,
+ * then to SFCC_* credentials from Connections / .env — the same values Try an API
+ * uses when the Auth tab is filled with the private client id and secret.
+ */
+function resolveBasicCreds(user, pass, vars = {}, project, target) {
+  let u = usableBasicPart(user, 2);
+  let p = usableBasicPart(pass, 4);
+  if ((!u || !p) && isSlasTokenTarget(target)) {
+    if (!u) {
+      u = usableBasicPart(vars.private_client_id, 2)
+        || usableBasicPart(vars.client_id, 2)
+        || usableBasicPart(vars.username, 2);
+    }
+    if (!p) {
+      p = usableBasicPart(vars.private_client_secret, 4)
+        || usableBasicPart(vars.client_secret, 4)
+        || usableBasicPart(vars.password, 4);
+    }
+    if (!u || !p) {
+      const ref = ((project && project.integrationConfig) || {}).commerce
+        ? (((project.integrationConfig || {}).commerce || {}).credentialRef || project.credentialRef)
+        : (project && project.credentialRef);
+      const creds = commerceCredentials(ref || (project && project.credentialRef));
+      if (creds) {
+        if (!u && isUsableCredential(creds.clientId)) u = creds.clientId;
+        if (!p && isUsableCredential(creds.clientSecret)) p = creds.clientSecret;
+      }
+    }
+  }
+  return { user: u, pass: p };
 }
 
 /**
@@ -292,18 +368,18 @@ async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
   if (!extraAuth || !type || type === 'inherit') return { auth: (tc && tc.auth) || 'default', missing: [] };
   if (type === 'basic') {
     const missing = new Set();
-    const user = interpolate(String(extraAuth.username || extraAuth.user || ''), vars, missing);
-    const pass = interpolate(String(extraAuth.password || extraAuth.pass || ''), vars, missing);
-    // Postman environments often ship a description sentence where the value belongs
-    // ("The private client secret from SLAS admin"). That is treated as empty.
-    const sentence = (s, words) => String(s || '').trim().split(/\s+/).length >= words;
-    const userOk = presentCredential(user) && !sentence(user, 2);
-    const passOk = presentCredential(pass) && !sentence(pass, 4);
-    if (!userOk || !passOk) {
-      const why = (value) => (presentCredential(value) ? 'holds a description instead of a value' : 'is empty');
-      const which = !userOk && !passOk
-        ? `username ${why(user)} and the password ${why(pass)}`
-        : !userOk ? `username ${why(user)}` : `password ${why(pass)}`;
+    const rawUser = interpolate(String(extraAuth.username || extraAuth.user || ''), vars, missing);
+    const rawPass = interpolate(String(extraAuth.password || extraAuth.pass || ''), vars, missing);
+    const filled = resolveBasicCreds(rawUser, rawPass, vars, project, target);
+    if (!filled.user || !filled.pass) {
+      const why = (value) => {
+        if (isMaskedValue(value)) return 'holds a placeholder from a previous save, not the real secret';
+        if (presentCredential(value) || isDescription(value, 2)) return 'holds a description instead of a value';
+        return 'is empty';
+      };
+      const which = !filled.user && !filled.pass
+        ? `username ${why(rawUser)} and the password ${why(rawPass)}`
+        : !filled.user ? `username ${why(rawUser)}` : `password ${why(rawPass)}`;
       return {
         auth: 'none',
         missing: [...missing],
@@ -311,13 +387,30 @@ async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
           code: 'AUTH_CREDENTIALS_MISSING',
           title: 'Basic auth credentials were not provided',
           cause: `This request uses HTTP Basic. The ${which} on the test and in the active environment.`,
-          action: 'Open Connections, choose Edit on the environment file and fill these values. For SLAS, username is the private client id and password is the client secret.',
+          action: isSlasTokenTarget(target)
+            ? 'Open Connections, choose Edit on the environment file and set username / password (or private_client_id / private_client_secret) to the SLAS private client id and secret. You can also set SFCC_<PREFIX>_CLIENT_ID and SFCC_<PREFIX>_CLIENT_SECRET in .env.'
+            : 'Open Connections, choose Edit on the environment file and fill these values.',
           actionLabel: 'Check environment',
           category: 'configuration',
           evidence: [...missing].map((name) => `{{${name}}} is not set`),
         },
       };
     }
+    const result = await applyAuth({
+      auth: 'basic',
+      authConfig: { ...extraAuth, username: filled.user, password: filled.pass },
+      headers,
+      query,
+      vars,
+      missing,
+      project,
+      target,
+    });
+    return {
+      auth: result.skipConnectorAuth ? (result.auth || 'none') : ((tc && tc.auth) || 'default'),
+      missing: [...missing],
+      source: filled.user !== String(rawUser || '').trim() || filled.pass !== String(rawPass || '').trim() ? 'slas-fallback' : 'request',
+    };
   }
   const missing = new Set();
   const result = await applyAuth({
@@ -336,4 +429,7 @@ async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
   };
 }
 
-module.exports = { applyAuth, applyCaseAuth, authorizeUrl, fetchOAuthToken, isSalesforceTarget, SF_MODES, USER_MODES, setHeader, headerKey };
+module.exports = {
+  applyAuth, applyCaseAuth, authorizeUrl, fetchOAuthToken, isSalesforceTarget,
+  resolveBasicCreds, isSlasTokenTarget, SF_MODES, USER_MODES, setHeader, headerKey,
+};

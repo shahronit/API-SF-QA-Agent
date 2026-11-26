@@ -34,6 +34,15 @@ function registerSecrets(values) {
 
 const isTemplateRef = (v) => /^\s*((Bearer|Basic)\s+)?\{\{[^}]+\}\}\s*$/i.test(v);
 
+/** True when a value is only the mask glyph (for example after an API response was saved back). */
+function isMaskedValue(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return false;
+  if (s === MASK) return true;
+  // Bullet / asterisk runs that look like the UI placeholder, not a real secret.
+  return /^[•\u2022*]{4,}$/.test(s);
+}
+
 function maskText(s) {
   if (typeof s !== 'string' || !s) return s;
   let out = s;
@@ -74,4 +83,4 @@ function maskHeaders(headers = {}) {
   return out;
 }
 
-module.exports = { maskDeep, maskText, maskHeaders, registerSecrets, MASK };
+module.exports = { maskDeep, maskText, maskHeaders, registerSecrets, isMaskedValue, MASK };

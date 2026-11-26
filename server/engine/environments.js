@@ -1,6 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { repo, now } = require('../db');
+const { isMaskedValue, MASK } = require('../lib/mask');
 
 function shape(row) {
   if (!row) return row;
@@ -51,7 +52,12 @@ function normalizeValues(values) {
 
 function valuesToMap(values) {
   const out = {};
-  for (const v of normalizeValues(values)) if (v.enabled) out[v.key] = v.value;
+  for (const v of normalizeValues(values)) {
+    if (!v.enabled) continue;
+    // Mask glyphs left from a Save after the API masked the response are not real secrets.
+    if (isMaskedValue(v.value)) continue;
+    out[v.key] = v.value;
+  }
   return out;
 }
 
@@ -97,9 +103,15 @@ function update(id, patch) {
     const stored = new Map(normalizeValues(row.envValues).map((v) => [v.key, v]));
     const incoming = patch.values || patch.envValues;
     const rows = Array.isArray(incoming) ? incoming.map((v) => {
-      if (!v || !v.keep) return v;
-      const old = stored.get(String(v.origKey || v.key || '').trim());
-      return old ? { ...v, value: old.value, secret: v.secret === undefined ? old.secret : v.secret } : v;
+      if (!v) return v;
+      const key = String(v.origKey || v.key || '').trim();
+      const old = stored.get(key);
+      // keep: true, empty private fields, or mask glyphs from a previous API response — leave the stored secret alone.
+      const blankOrMask = !String(v.value == null ? '' : v.value).trim() || isMaskedValue(v.value) || v.value === MASK;
+      if (v.keep || (old && blankOrMask && (v.secret || isPrivate(key, old.value) || isPrivate(key, v.value)))) {
+        return old ? { ...v, value: old.value, secret: v.secret === undefined ? old.secret : v.secret } : v;
+      }
+      return v;
     }) : incoming;
     envValues = normalizeValues(rows);
   }

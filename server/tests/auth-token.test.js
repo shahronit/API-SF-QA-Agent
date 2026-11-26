@@ -180,4 +180,42 @@ test('imported Basic auth is sent, and empty environment variables are reported'
   });
   assert.equal(empty.blocked.title, 'Basic auth credentials were not provided');
 });
+
+test('SLAS Basic auth uses private_client_* or SFCC env when username/password are empty', async () => {
+  const fromEnv = {};
+  const viaVars = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
+    headers: fromEnv, query: {},
+    vars: { username: '', password: '', private_client_id: 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff', private_client_secret: 'slas-from-environment-file' },
+    project: PROJECT,
+    target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(viaVars.blocked, undefined);
+  assert.equal(viaVars.source, 'slas-fallback');
+  assert.equal(fromEnv.Authorization, `Basic ${Buffer.from('bbbbbbbb-cccc-dddd-eeee-ffffffffffff:slas-from-environment-file').toString('base64')}`);
+
+  process.env.SFCC_TOKENTEST_CLIENT_ID = 'cccccccc-dddd-eeee-ffff-000000000000';
+  process.env.SFCC_TOKENTEST_CLIENT_SECRET = 'slas-from-dotenv-secret';
+  const fromDotEnv = {};
+  const viaCreds = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
+    headers: fromDotEnv, query: {},
+    vars: { username: '', password: '' },
+    project: { ...PROJECT, integrationConfig: { commerce: { credentialRef: 'TOKENTEST', enabled: true } } },
+    target: 'https://x.api.commercecloud.salesforce.com/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(viaCreds.blocked, undefined);
+  assert.equal(fromDotEnv.Authorization, `Basic ${Buffer.from('cccccccc-dddd-eeee-ffff-000000000000:slas-from-dotenv-secret').toString('base64')}`);
+  delete process.env.SFCC_TOKENTEST_CLIENT_ID;
+  delete process.env.SFCC_TOKENTEST_CLIENT_SECRET;
+
+  const masked = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
+    headers: {}, query: {},
+    vars: { username: '••••••••', password: '••••••••' },
+    project: PROJECT,
+    target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(masked.blocked.code, 'AUTH_CREDENTIALS_MISSING');
+});
 });

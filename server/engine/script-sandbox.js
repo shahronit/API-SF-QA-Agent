@@ -88,7 +88,7 @@ function varStore(map) {
 }
 
 function wrapResponse(res) {
-  return {
+  const wrapped = {
     code: res.status,
     status: res.statusText || String(res.status),
     responseTime: res.timeMs,
@@ -102,8 +102,11 @@ function wrapResponse(res) {
     },
     json: () => (typeof res.body === 'string' ? JSON.parse(res.body) : res.body),
     text: () => res.text !== undefined ? res.text : (typeof res.body === 'string' ? res.body : JSON.stringify(res.body)),
-    stream: { toString: () => res.text },
+    stream: { toString: () => (res.text !== undefined ? res.text : '') },
   };
+  // Postman collections use `pm.response.to.have.status(200)` (not only pm.expect).
+  wrapped.to = makeExpect(wrapped).to;
+  return wrapped;
 }
 
 function wrapRequest(req) {

@@ -575,7 +575,12 @@
         } else if (act === 'dup') { const row = await api.post(`/api/lab/environments/${state.envId}/duplicate`); state.envId = row.id; }
         else if (act === 'del') { await api.del(`/api/lab/environments/${state.envId}`); state.envId = null; }
         else if (act === 'act') { await api.post(`/api/lab/environments/${state.envId}/activate`); }
-        else if (act === 'save') { await api.put(`/api/lab/environments/${state.envId}`, { values: readKv(box, 'envvals') }); toast('Environment saved.', 'ok'); }
+        else if (act === 'save') {
+          // Secret rows come back blank from the API. An empty secret field means “leave the stored value”.
+          const values = readKv(box, 'envvals').map((r) => (r.secret && !String(r.value || '').trim() ? { ...r, keep: true } : r));
+          await api.put(`/api/lab/environments/${state.envId}`, { values });
+          toast('Environment saved.', 'ok');
+        }
         else if (act === 'export') { await api.download(`/api/lab/environments/${state.envId}/export`, 'environment.json'); }
         drawSide();
       } catch (err) { toastError(err); }

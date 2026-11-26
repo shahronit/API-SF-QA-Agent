@@ -62,6 +62,50 @@ test('script sandbox pm.test and pm.expect', async () => {
   assert.equal(r.logs.some((l) => l.message === 'hi'), true);
 });
 
+test('script sandbox supports Postman pm.response.to.have.status', async () => {
+  const ok = await sandbox.runScript(`
+    pm.test('Status code is 200', function () { pm.response.to.have.status(200); });
+  `, { eventName: 'test', environment: {}, variables: {}, request: { method: 'POST', url: 'https://x' }, response: { status: 200, statusText: 'OK', headers: {}, body: {}, text: '{}', timeMs: 1 } });
+  assert.equal(ok.tests[0].passed, true);
+
+  const bad = await sandbox.runScript(`
+    pm.test('Status code is 200', function () { pm.response.to.have.status(200); });
+  `, { eventName: 'test', environment: {}, variables: {}, request: { method: 'POST', url: 'https://x' }, response: { status: 401, statusText: 'Unauthorized', headers: {}, body: {}, text: '{}', timeMs: 1 } });
+  assert.equal(bad.tests[0].passed, false);
+  assert.match(bad.tests[0].error, /expected status 200/i);
+});
+
+test('saving an environment keeps secrets when the editor sends mask glyphs or blanks', () => {
+  const { repo, now } = require('../db');
+  const pid = `p-mask-${process.pid}`;
+  if (!repo.get('projects', pid)) {
+    repo.insert('projects', {
+      id: pid, name: 'Mask keep', environment: 'QA', mode: 'demo', apiVersion: '62.0',
+      status: 'active', createdAt: now(), updatedAt: now(),
+    });
+  }
+  const row = envs.create(pid, {
+    name: 'Shop',
+    values: [
+      { key: 'shortCode', value: 'abc12345', enabled: true },
+      { key: 'password', value: 'real-slas-secret-value', enabled: true, secret: true },
+      { key: 'username', value: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', enabled: true },
+    ],
+    isActive: true,
+  });
+  const kept = envs.update(row.id, {
+    values: [
+      { key: 'shortCode', value: 'abc99999', enabled: true },
+      { key: 'password', value: '••••••••', enabled: true, secret: true },
+      { key: 'username', value: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', enabled: true },
+    ],
+  });
+  const map = envs.valuesToMap(kept.values);
+  assert.equal(map.password, 'real-slas-secret-value');
+  assert.equal(map.shortCode, 'abc99999');
+  assert.equal(envs.valuesToMap([{ key: 'password', value: '••••••••', enabled: true }]).password, undefined);
+});
+
 test('grpc proto parser lists unary methods', () => {
   const p = grpc.parseProto(`
     syntax = "proto3";
