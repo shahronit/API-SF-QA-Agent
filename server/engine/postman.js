@@ -6,7 +6,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawnCompat } = require('../lib/cli-spawn');
 const { config } = require('../config');
 const { maskDeep } = require('../lib/mask');
 
@@ -26,17 +26,78 @@ function rawBody(tc) {
   return toPostmanVars(JSON.stringify(tc.body, null, 2));
 }
 
+/**
+ * Full request URL for an exported script (Postman or Playwright), without the query string.
+ * Absolute URLs and {{host}}-style endpoints stay as written. An imported request keeps the
+ * URL it had in its collection. Everything else is prefixed with the variable for its API:
+ * {{httpBaseUrl}} (frontend HTTP), the SCAPI host (Commerce) or {{baseUrl}} (Salesforce).
+ */
+function requestUrlFor(tc) {
+  const { isCommerceRequest, isHttpRequest } = require('../connectors');
+  const ep = String(tc.endpoint || '').split('?')[0];
+  if (/^https?:\/\//i.test(ep) || /^\{\{[^}]+\}\}/.test(ep)) return ep;
+  const original = String(((tc.extra || {}).originalUrl) || '').split('?')[0];
+  if (original && original !== ep && original.endsWith(ep) && (/^https?:\/\//i.test(original) || /^\{\{[^}]+\}\}/.test(original))) return original;
+  if (isCommerceRequest(tc) && /\/organizations\//.test(ep)) return `https://{{shortCode}}.api.commercecloud.salesforce.com${ep}`;
+  if (isHttpRequest(tc)) return `{{httpBaseUrl}}${ep}`;
+  return `{{baseUrl}}${ep}`;
+}
+
+const MASKED = '••••••••';
+
+/**
+ * Masking replaces a recognised token or password with dots. A script cannot send dots,
+ * so each masked value becomes a {{variable}} named after its header / field.
+ */
+function maskedToVars(node, name = 'value') {
+  const varName = (n) => String(n || 'value').replace(/[^A-Za-z0-9_.-]+/g, '_');
+  if (typeof node === 'string') return node.includes(MASKED) ? node.split(MASKED).join(`{{${varName(name)}}}`) : node;
+  if (Array.isArray(node)) {
+    if (name === 'exec') return node; // script lines stay as written
+    // [key, value] pairs (form rows) take their name from the first element.
+    if (node.length === 2 && typeof node[0] === 'string' && typeof node[1] === 'string') return [node[0], maskedToVars(node[1], node[0])];
+    return node.map((v) => maskedToVars(v, name));
+  }
+  if (node && typeof node === 'object') {
+    const out = {};
+    const rowName = typeof node.key === 'string' && typeof node.value === 'string' ? node.key : null;
+    for (const [k, v] of Object.entries(node)) out[k] = maskedToVars(v, rowName && k === 'value' ? rowName : k);
+    return out;
+  }
+  return node;
+}
+
 function urlObject(tc) {
-  const ep = String(tc.endpoint || '');
-  const raw = toPostmanVars(/^https?:\/\//i.test(ep) ? ep : `{{baseUrl}}${ep}`);
+  const raw = toPostmanVars(requestUrlFor(tc));
   const q = Object.entries(tc.query || {}).map(([key, value]) => ({ key, value: toPostmanVars(value) }));
-  const pathPart = raw.replace('{{baseUrl}}', '').split('?')[0];
+  const abs = raw.match(/^(https?):\/\/([^/]+)(\/.*)?$/i);
+  const templ = abs ? null : raw.match(/^(\{\{[^}]+\}\})(\/.*)?$/);
   return {
     raw: raw + (q.length ? '?' + q.map((x) => `${x.key}=${encodeURIComponent(x.value).replace(/%7B%7B/g, '{{').replace(/%7D%7D/g, '}}')}`).join('&') : ''),
-    host: ['{{baseUrl}}'],
-    path: pathPart.split('/').filter(Boolean),
+    ...(abs ? { protocol: abs[1].toLowerCase() } : {}),
+    host: abs ? abs[2].split('.') : [templ ? templ[1] : raw],
+    path: String((abs && abs[3]) || (templ && templ[2]) || '').split('/').filter(Boolean),
     query: q,
   };
+}
+
+/** Postman body for a test: urlencoded / form-data / GraphQL as imported, otherwise raw JSON or XML. */
+function bodyFor(tc) {
+  if (['GET', 'HEAD'].includes(tc.method)) return null;
+  const x = tc.extra || {};
+  const mode = String(x.bodyMode || '').toLowerCase();
+  const rows = (list, obj) => (Array.isArray(list) && list.length
+    ? list.filter((r) => r && r.key).map((r) => ({ key: r.key, value: toPostmanVars(r.value == null ? '' : String(r.value)), type: r.type === 'file' ? 'file' : 'text', ...(r.disabled ? { disabled: true } : {}) }))
+    : Object.entries(obj && typeof obj === 'object' ? obj : {}).map(([key, value]) => ({ key, value: toPostmanVars(value == null ? '' : String(value)), type: 'text' })));
+  if (/urlencoded/.test(mode)) return { mode: 'urlencoded', urlencoded: rows(x.urlencoded, tc.body) };
+  if (/^(formdata|form-data|multipart)$/.test(mode)) return { mode: 'formdata', formdata: rows(x.formData || x.form, tc.body) };
+  if (mode === 'graphql' && x.graphql && typeof x.graphql === 'object') {
+    const vars = x.graphql.variables;
+    return { mode: 'graphql', graphql: { query: toPostmanVars(x.graphql.query || ''), variables: typeof vars === 'string' ? vars : JSON.stringify(vars || {}) } };
+  }
+  const raw = rawBody(tc);
+  if (raw === null) return null;
+  return { mode: 'raw', raw, options: { raw: { language: tc.apiType === 'SOAP' ? 'xml' : 'json' } } };
 }
 
 const JS_GET = "function qaGet(o,p){if(!p||p==='$')return o;var t=p.replace(/^\\$/,'').match(/\\.[A-Za-z0-9_$\\-]+|\\[\\d+\\]/g)||[];return t.reduce(function(c,k){if(c===undefined||c===null)return undefined;if(k[0]==='[')return c[Number(k.slice(1,-1))];k=k.slice(1);if(k==='length'&&(Array.isArray(c)||typeof c==='string'))return c.length;return c[k];},o);}";
@@ -121,11 +182,31 @@ function authFor(tc) {
   if (tc.auth === 'none') return { type: 'noauth' };
   if (tc.auth === 'invalid') return { type: 'bearer', bearer: [{ key: 'token', value: 'INVALID_TOKEN_NEGATIVE_TEST', type: 'string' }] };
   if (tc.auth === 'lowpriv') return { type: 'bearer', bearer: [{ key: 'token', value: '{{lowPrivAccessToken}}', type: 'string' }] };
+  // Auth stored on an imported request. Passwords and tokens are written as {{variables}}, never as values.
+  const a = (tc.extra || {}).auth;
+  const type = String((a && a.type) || '').toLowerCase();
+  const row = (key, value) => ({ key, value: value == null ? '' : String(value), type: 'string' });
+  const ref = (value, name) => (/\{\{[^}]+\}\}/.test(String(value || '')) ? String(value) : `{{${name}}}`);
+  if (type === 'noauth') return { type: 'noauth' };
+  if (type === 'basic') return { type: 'basic', basic: [row('username', a.username || a.user || '{{username}}'), row('password', ref(a.password || a.pass, 'password'))] };
+  if (type === 'bearer') return { type: 'bearer', bearer: [row('token', ref(a.token, 'accessToken'))] };
+  if (type === 'apikey') return { type: 'apikey', apikey: [row('key', a.key || 'X-API-Key'), row('value', ref(a.value || a.apiKey, 'apiKey')), row('in', a.in || a.addTo || 'header')] };
   return undefined; // inherit collection auth
 }
 
+/** Scripts kept from the imported request, followed by the checks this platform runs. */
+function eventsFor(tc) {
+  const x = tc.extra || {};
+  const lines = (s) => String(s).split(/\r?\n/);
+  const own = testScript(tc);
+  return [
+    { listen: 'prerequest', script: { type: 'text/javascript', exec: [...(x.preRequest ? lines(x.preRequest) : []), ...preRequest(tc)] } },
+    { listen: 'test', script: { type: 'text/javascript', exec: x.tests ? [...lines(x.tests), '', '// Checks from the QA platform', '(function () {', ...own, '})();'] : own } },
+  ];
+}
+
 function itemFor(tc) {
-  const body = rawBody(tc);
+  const body = bodyFor(tc);
   const item = {
     name: `${tc.id} ${tc.title}`,
     request: {
@@ -133,13 +214,10 @@ function itemFor(tc) {
       header: Object.entries(tc.headers || {}).map(([key, value]) => ({ key, value: toPostmanVars(value) })),
       url: urlObject(tc),
       description: `${tc.testType} · ${tc.priority} · ${tc.storyKey || 'no story'} · label ${tc.label}`,
-      ...(body !== null && !['GET', 'HEAD'].includes(tc.method) ? { body: { mode: 'raw', raw: body, options: { raw: { language: tc.apiType === 'SOAP' ? 'xml' : 'json' } } } } : {}),
+      ...(body ? { body } : {}),
       ...(authFor(tc) ? { auth: authFor(tc) } : {}),
     },
-    event: [
-      { listen: 'prerequest', script: { type: 'text/javascript', exec: preRequest(tc) } },
-      { listen: 'test', script: { type: 'text/javascript', exec: testScript(tc) } },
-    ],
+    event: eventsFor(tc),
   };
   const items = [item];
   if (tc.sfValidation && tc.sfValidation.idVar) {
@@ -193,7 +271,7 @@ function exportCollection(project, testCases) {
     auth: { type: 'bearer', bearer: [{ key: 'token', value: '{{accessToken}}', type: 'string' }] },
     event: [{ listen: 'prerequest', script: { type: 'text/javascript', exec: COLLECTION_PREREQ } }],
     variable: [{ key: 'apiVersion', value: project.apiVersion }, { key: 'runId', value: '' }],
-    item: Object.entries(groups).map(([name, tcs]) => ({ name, item: tcs.sort((a, b) => a.seq - b.seq).flatMap(itemFor) })),
+    item: maskedToVars(maskDeep(Object.entries(groups).map(([name, tcs]) => ({ name, item: tcs.sort((a, b) => a.seq - b.seq).flatMap(itemFor) })))),
   });
 }
 
@@ -213,14 +291,18 @@ function exportEnvironment(project) {
     { key: 'lowPrivAccessToken', value: '', type: 'secret', enabled: true },
     { key: 'recordId', value: '', type: 'default', enabled: true },
   ];
-  const extra = active ? envs.normalizeValues(active.values || active.envValues).map((v) => ({
-    key: v.key, value: v.secret ? '' : v.value, type: v.secret ? 'secret' : 'default', enabled: v.enabled,
-  })) : [];
+  const extra = active ? envs.normalizeValues(active.values || active.envValues).map((v) => {
+    const hide = v.secret || envs.isPrivate(v.key, v.value);
+    return { key: v.key, value: hide ? '' : v.value, type: hide ? 'secret' : 'default', enabled: v.enabled };
+  }) : [];
   const seen = new Set(extra.map((v) => v.key));
   const seeded = seedFromProject(project, {
     environmentVars: envs.valuesToMap(active && (active.values || active.envValues)),
   });
-  const orgRows = ['organization_id', 'organizationId', 'ccOrgId', 'ccSiteId', 'ccShortCode']
+  const cc = (project.integrationConfig && project.integrationConfig.commerce) || {};
+  if (cc.shortCode && !seeded.shortCode) seeded.shortCode = cc.shortCode;
+  if (cc.siteId && !seeded.siteId) seeded.siteId = cc.siteId;
+  const orgRows = ['organization_id', 'organizationId', 'ccOrgId', 'ccSiteId', 'ccShortCode', 'shortCode', 'siteId', 'httpBaseUrl']
     .filter((k) => seeded[k] && !seen.has(k))
     .map((k) => {
       seen.add(k);
@@ -362,7 +444,7 @@ function runNewman(collectionFile, environmentFile) {
     const out = path.join(cwd, 'reports', `newman-${Date.now()}.json`);
     const args = ['--no-install', 'newman', 'run', collectionFile, '-e', environmentFile, '--reporters', 'cli,json', '--reporter-json-export', out];
     let stdout = '';
-    const child = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', args, { cwd, env: process.env });
+    const child = spawnCompat(process.platform === 'win32' ? 'npx.cmd' : 'npx', args, { cwd, env: process.env });
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stdout += d; });
     child.on('error', (e) => resolve({ ok: false, title: 'Newman could not be started', cause: e.message, action: 'Install Node.js/npm and run `npm install` in the api-tests folder.' }));
@@ -377,4 +459,4 @@ function runNewman(collectionFile, environmentFile) {
   });
 }
 
-module.exports = { exportCollection, exportEnvironment, importCollection, runNewman, toPostmanVars, flattenItems };
+module.exports = { exportCollection, exportEnvironment, importCollection, runNewman, toPostmanVars, flattenItems, requestUrlFor, maskedToVars };

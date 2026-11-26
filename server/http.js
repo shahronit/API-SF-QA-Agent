@@ -89,11 +89,17 @@ function serveStatic(req, res, pathname) {
   if (!file.startsWith(publicDir + path.sep)) return send(res, 403, { error: 'Path outside public directory.' });
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, { error: `Static file not found: ${rel}` });
-    res.writeHead(200, {
+    // The browser keeps a copy and asks whether it is still current on every load,
+    // so a changed script or stylesheet is picked up immediately after an update.
+    const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+    const headers = {
       ...SECURITY_HEADERS,
       'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': rel === '/index.html' ? 'no-cache' : 'public, max-age=300',
-    });
+      'Cache-Control': 'no-cache',
+      ETag: etag,
+    };
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
+    res.writeHead(200, headers);
     fs.createReadStream(file).pipe(res);
   });
 }

@@ -30,16 +30,47 @@ function findBin(names) {
     seen.add(dir);
     for (const name of list) {
       if (!name) continue;
-      const candidate = path.isAbsolute(name) ? name : path.join(dir, name);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        const st = fs.statSync(candidate);
-        if (st.isFile() || st.isSymbolicLink()) return candidate;
-      } catch { /* next */ }
+      const base = path.isAbsolute(name) ? name : path.join(dir, name);
+      for (const candidate of binCandidates(base)) {
+        try {
+          fs.accessSync(candidate, fs.constants.X_OK);
+          const st = fs.statSync(candidate);
+          if (st.isFile() || st.isSymbolicLink()) return candidate;
+        } catch { /* next */ }
+      }
       if (path.isAbsolute(name)) break;
     }
   }
   return null;
+}
+
+const WIN = process.platform === 'win32';
+const WIN_EXTS = ['.exe', '.cmd', '.bat', '.com'];
+
+/** Windows starts programs by extension; a file without one is a POSIX shell script and cannot be spawned. */
+function binCandidates(base) {
+  if (!WIN) return [base];
+  if (path.extname(base)) return [base];
+  return WIN_EXTS.map((ext) => base + ext);
+}
+
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+function winArg(arg, double) {
+  let a = String(arg).replace(/\r?\n/g, ' ');
+  a = a.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"').replace(/(?=(\\+?)?)\1$/, '$1$1');
+  a = `"${a}"`.replace(CMD_META, '^$1');
+  return double ? a.replace(CMD_META, '^$1') : a;
+}
+
+/**
+ * spawn() that also starts Windows .cmd / .bat launchers (npx, npm shims, sf, gemini).
+ * Node refuses to start those directly, so they go through cmd.exe with every argument escaped.
+ */
+function spawnCompat(bin, args = [], opts = {}) {
+  if (!WIN || !/\.(cmd|bat)$/i.test(bin)) return spawn(bin, args, opts);
+  const shim = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(bin);
+  const line = [String(bin).replace(CMD_META, '^$1'), ...args.map((a) => winArg(a, shim))].join(' ');
+  return spawn(process.env.comspec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...opts, windowsVerbatimArguments: true, windowsHide: true });
 }
 
 function childEnv(extra = {}) {
@@ -54,7 +85,7 @@ function childEnv(extra = {}) {
 
 function runCli(bin, args, { timeoutMs = 25000, env, cwd, input } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { env: childEnv(env), cwd: cwd || process.cwd(), stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    const child = spawnCompat(bin, args, { env: childEnv(env), cwd: cwd || process.cwd(), stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -90,7 +121,7 @@ function runCli(bin, args, { timeoutMs = 25000, env, cwd, input } = {}) {
 
 /** Fire-and-forget spawn so a CLI can open a browser / Terminal for login. */
 function spawnDetached(bin, args, { cwd } = {}) {
-  const child = spawn(bin, args, {
+  const child = spawnCompat(bin, args, {
     env: childEnv(),
     cwd: cwd || process.cwd(),
     detached: true,
@@ -109,4 +140,4 @@ function openUrl(url) {
   return spawnDetached('xdg-open', [href]);
 }
 
-module.exports = { extraBinDirs, findBin, childEnv, runCli, spawnDetached, openUrl };
+module.exports = { extraBinDirs, findBin, childEnv, runCli, spawnDetached, spawnCompat, openUrl };

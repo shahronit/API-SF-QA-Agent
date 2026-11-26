@@ -118,4 +118,4 @@ function typeOf(v) {
   return typeof v;
 }
 
-module.exports = { interpolate, getPath, parsePath, typeOf, dynamicValue };
+module.exports = { interpolate, getPath, parsePath, walkPath, typeOf, dynamicValue };

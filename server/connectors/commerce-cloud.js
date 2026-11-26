@@ -100,7 +100,7 @@ class CommerceCloudConnector {
     };
   }
 
-  tokenBody(existing) {
+  tokenBody(existing, opts = {}) {
     const form = new URLSearchParams();
     const raw = existing == null ? '' : String(existing);
     if (raw.trim().startsWith('{')) {
@@ -113,6 +113,7 @@ class CommerceCloudConnector {
     }
     if (!form.get('grant_type')) form.set('grant_type', 'client_credentials');
     if (!form.get('channel_id') && this.cfg.siteId) form.set('channel_id', this.cfg.siteId);
+    if (!opts.injectClient) return form;
     if (this.creds && this.creds.clientSecret) {
       form.delete('client_id');
       form.delete('client_secret');
@@ -143,9 +144,8 @@ class CommerceCloudConnector {
       headers.Authorization = `Bearer ${t.accessToken}`;
     } else if (auth === 'invalid') {
       headers.Authorization = 'Bearer INVALID.SFCC.TOKEN';
-    } else {
-      delete headers.Authorization;
     }
+    // auth === 'none' keeps Authorization set by the imported request (SLAS Basic).
     const origin = this.originFor(r.path);
     const target = /^https?:\/\//.test(r.path) ? new URL(r.path) : new URL(origin + (r.path.startsWith('/') ? r.path : '/' + r.path));
     for (const [k, v] of Object.entries(r.query || {})) if (v !== undefined && v !== '') target.searchParams.set(k, v);
@@ -157,10 +157,11 @@ class CommerceCloudConnector {
       payload = JSON.stringify(r.body);
       if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
     }
-    if (isTokenCall && auth !== 'none' && auth !== 'invalid') {
-      payload = this.tokenBody(payload);
+    if (isTokenCall && auth !== 'invalid') {
+      const hadAuth = Object.keys(headers).some((h) => h.toLowerCase() === 'authorization' && headers[h]);
+      payload = this.tokenBody(payload, { injectClient: !hadAuth && auth !== 'none' });
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      if (this.creds && this.creds.clientSecret) {
+      if (!hadAuth && auth !== 'none' && this.creds && this.creds.clientSecret) {
         headers.Authorization = `Basic ${Buffer.from(`${this.creds.clientId}:${this.creds.clientSecret}`).toString('base64')}`;
       }
     }

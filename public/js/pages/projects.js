@@ -4,6 +4,7 @@
   const { h, ic, fmt, badge, prov, on, errorBox, loading, empty, toast, toastError, withBusy, esc, modal, confirm } = QA.ui;
   const C = QA.components;
   const api = QA.api;
+  const envImportResults = {}; // projectId → { result, error } of the latest environment import
 
   QA.pages.projects = {
     render(view, ctx) {
@@ -60,13 +61,18 @@
     return { ok: false, text: `Fail — ${x.title || x.error || `${name} is not logged in`}${x.action ? ` ${x.action}` : ''}` };
   }
 
-  async function importEnvironmentFile(projectId, file) {
+  /**
+   * Store a Postman environment file on the project.
+   * `overwrite` also replaces Connections fields that already have a value;
+   * `environmentId` replaces that stored environment instead of matching by name.
+   */
+  async function importEnvironmentFile(projectId, file, { overwrite = false, environmentId } = {}) {
     const text = await file.text();
     let environment;
     try { environment = JSON.parse(text); } catch (e) {
       throw Object.assign(new Error(`Environment is not valid JSON: ${e.message}`), { info: { action: 'Export a Postman environment ({ name, values }).' } });
     }
-    return api.post(`/api/projects/${projectId}/environment-import`, { environment });
+    return api.post(`/api/projects/${projectId}/environment-import`, { environment, ...(overwrite ? { overwrite: true } : {}), ...(environmentId ? { environmentId } : {}) });
   }
 
   function envImportToast(r) {
@@ -264,7 +270,102 @@
     const TABS = [{ id: 'overview', label: 'Overview' }, { id: 'connection', label: 'Connections' }, { id: 'integration', label: 'Other systems' }, { id: 'business', label: 'Business rules' }, { id: 'testdata', label: 'Test data' }, { id: 'notifications', label: 'Notifications' }];
     const connUi = { sf: 'status', pm: 'status', pw: 'status', jira: 'status', cc: 'status', cursor: 'status', gemini: 'status' };
     const lastTest = { salesforce: null, postman: null, playwright: null, jira: null, commerce: null, cursor: null, gemini: null };
-    const lastEnvImport = { result: null, error: null };
+    // Kept per project for this browser session: the page re-renders after an import, and the result stays visible.
+    const lastEnvImport = envImportResults[id] || (envImportResults[id] = { result: null, error: null });
+    // The server sends a checklist: every key with Set / Empty, the value for plain settings
+    // (hosts, site and org ids, versions) and nothing for credentials, logins, e-mails and tokens.
+    const ENV_AUTH_KEY = /(user(name)?|login|pass(word)?|pw|secret|client_?id)$/i;
+    let envFiles = { items: [], activeId: null };
+    let envOverwrite = false;
+    const envStatus = (v) => (v.enabled === false ? h`<span class="badge plain">Off</span>` : v.placeholder ? h`<span class="badge failed">Description text</span>` : v.set ? h`<span class="badge ok">Set</span>` : h`<span class="badge failed">Empty</span>`);
+    function envFilesHtml(items, activeId) {
+      if (!items.length) {
+        return h`<div class="callout warn">${ic('alert')}<div class="small wrap"><b>No environment file is stored on this project.</b> Import a Postman environment above. Until one is stored, variables such as username, password, shortCode and organizationId stay empty, and SLAS reports that credentials were not provided.</div></div>`;
+      }
+      return items.map((env) => {
+        const vals = Array.isArray(env.values) ? env.values : [];
+        const active = env.id === activeId || env.isActive;
+        const rows = vals.map((v) => h`<tr><td class="mono small">${v.key}</td><td>${envStatus(v)}</td><td class="small mono wrap">${v.set ? (v.hidden ? h`<span class="muted">Hidden</span>` : v.value) : ''}</td></tr>`);
+        const needs = vals.filter((v) => v.enabled !== false && ENV_AUTH_KEY.test(v.key || '') && (!v.set || v.placeholder));
+        return h`<div class="env-file mt" data-env-id="${env.id}">
+          <div class="row wrap" style="gap:8px;align-items:center">
+            <b>${env.name || 'Environment'}</b>${active ? h`<span class="badge ok">Active — used when tests run</span>` : h`<span class="badge plain">Not active</span>`}<span class="small muted">${vals.length} keys${env.updatedAt ? ` · updated ${fmt.ago(env.updatedAt)}` : ''}</span>
+            <span class="spacer"></span>
+            <button class="btn sm primary" data-env-edit="${env.id}">${ic('edit')} Edit</button>
+            <label class="btn sm" title="Replace every value of this environment with the values from a Postman environment file">${ic('upload')} Overwrite from file<input type="file" accept=".json,application/json" data-env-overwrite="${env.id}" hidden></label>
+            ${active ? '' : h`<button class="btn sm" data-env-activate="${env.id}">${ic('check')} Make active</button>`}
+            <button class="btn sm" data-env-download="${env.id}" data-env-name="${env.name || 'environment'}">${ic('download')} Download</button>
+            <button class="btn sm danger-outline" data-env-delete="${env.id}" data-env-name="${env.name || 'this environment'}">${ic('trash')} Delete</button>
+          </div>
+          ${needs.length ? h`<div class="callout warn mt">${ic('alert')}<div class="small wrap"><b>Credentials to fill in: ${needs.map((v) => v.key).join(', ')}.</b> ${needs.some((v) => v.placeholder) ? 'Some hold the description text from Postman instead of a value. ' : ''}A request that sends these (for example Basic auth on a SLAS private-client token call) is stopped before it is sent and reported as “credentials were not provided”. Choose Edit and type the values, or overwrite this environment from a filled-in file.</div></div>` : ''}
+          <div class="table-wrap mt"><table class="t"><thead><tr><th>Key</th><th>Status</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+      });
+    }
+    async function loadEnvFiles() {
+      const box = pane.querySelector('[data-env-files]');
+      if (!box) return;
+      box.innerHTML = String(h`<p class="small muted">Checking stored environment files…</p>`);
+      try {
+        const r = await api.get(`/api/lab/environments?projectId=${encodeURIComponent(p.id)}&view=checklist`);
+        envFiles = { items: r.items || [], activeId: r.activeId };
+        const again = pane.querySelector('[data-env-files]');
+        if (again) again.innerHTML = String(envFilesHtml(envFiles.items, envFiles.activeId));
+      } catch (err) {
+        const again = pane.querySelector('[data-env-files]');
+        if (again) again.innerHTML = String(errorBox(err));
+      }
+    }
+    /** Edit dialog: rename, change, add and remove values. Hidden values stay stored unless a new one is typed. */
+    function editEnvironment(env) {
+      const rowHtml = (v, i) => h`<tr data-env-row data-orig="${v.key || ''}" data-hidden="${v.hidden ? '1' : ''}" data-stored="${v.set ? '1' : ''}">
+        <td><input class="input mono sm" data-k value="${v.key || ''}" placeholder="name" aria-label="Variable name ${i + 1}"></td>
+        <td>${v.hidden
+          ? h`<input class="input mono sm" data-v type="password" autocomplete="new-password" value="" placeholder="${v.placeholder ? 'Holds description text — type the real value' : v.set ? 'Stored — type to replace' : 'Empty — type a value'}" aria-label="Value for ${v.key}">`
+          : h`<input class="input mono sm" data-v value="${v.value || ''}" placeholder="value" aria-label="Value for ${v.key || 'new variable'}">`}</td>
+        <td class="center"><input type="checkbox" data-on ${v.enabled === false ? '' : 'checked'} aria-label="Use ${v.key || 'this variable'}"></td>
+        <td><button class="icon-btn" type="button" data-row-del aria-label="Remove ${v.key || 'this row'}" title="Remove">${ic('trash')}</button></td></tr>`;
+      modal({
+        title: 'Edit environment',
+        subtitle: 'Values are used as {{name}} when tests run. Passwords, tokens and logins are never shown; leave a hidden field empty to keep what is stored.',
+        size: 'wide',
+        body: h`<label class="field"><span>Name</span><input class="input" data-env-name-input value="${env.name || ''}"></label>
+          <div class="table-wrap mt" style="max-height:52vh;overflow:auto"><table class="t env-edit"><thead><tr><th style="width:34%">Name</th><th>Value</th><th style="width:56px">Use</th><th style="width:44px"></th></tr></thead><tbody data-env-rows>${(env.values || []).map(rowHtml)}</tbody></table></div>
+          <div class="row mt"><button class="btn sm" type="button" data-row-add>${ic('plus')} Add a value</button></div>
+          <div data-env-edit-err class="mt"></div>`,
+        foot: h`<button class="btn" data-close>Cancel</button><button class="btn primary" data-env-save>${ic('check')} Save environment</button>`,
+        onMount(el, close) {
+          const body = el.querySelector('[data-env-rows]');
+          el.querySelector('[data-row-add]').addEventListener('click', () => {
+            body.insertAdjacentHTML('beforeend', String(rowHtml({ key: '', value: '', enabled: true }, body.children.length)));
+            const added = body.lastElementChild.querySelector('[data-k]');
+            if (added) added.focus();
+          });
+          body.addEventListener('click', (e) => { const b = e.target.closest('[data-row-del]'); if (b) b.closest('tr').remove(); });
+          el.querySelector('[data-env-save]').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+            const err = el.querySelector('[data-env-edit-err]');
+            const seen = new Set();
+            const values = [];
+            for (const tr of body.querySelectorAll('[data-env-row]')) {
+              const key = tr.querySelector('[data-k]').value.trim();
+              const value = tr.querySelector('[data-v]').value;
+              if (!key) { if (value) { err.innerHTML = String(errorBox({ message: 'A value has no name.', info: { action: 'Give every value a name, or remove the row.' } }, { compact: true })); return; } continue; }
+              if (seen.has(key)) { err.innerHTML = String(errorBox({ message: `“${key}” appears twice.`, info: { action: 'Keep one row per name.' } }, { compact: true })); return; }
+              seen.add(key);
+              const row = { key, enabled: tr.querySelector('[data-on]').checked };
+              // A hidden field left empty keeps the stored value; the browser never receives it.
+              if (tr.dataset.hidden && !value) values.push({ ...row, origKey: tr.dataset.orig, keep: true });
+              else values.push({ ...row, value });
+            }
+            try {
+              await api.put(`/api/lab/environments/${encodeURIComponent(env.id)}?view=checklist`, { name: el.querySelector('[data-env-name-input]').value.trim(), values });
+              close();
+              toast('Environment saved. The next run uses these values.', 'ok', 'Environment updated');
+              await loadEnvFiles();
+            } catch (ex) { err.innerHTML = String(errorBox(ex, { compact: true })); }
+          }));
+        },
+      });
+    }
     const wiz = { sfMode: null, pmSrc: null };
     const pane = view.querySelector('[data-pane]');
     const draw = () => {
@@ -586,7 +687,10 @@
           <div class="card conn-card"><div class="card-head"><h2>Import Postman environment</h2><span class="sub">Fills empty Connections fields from the env file, including credentials.</span></div><div class="card-body">
             <p class="small muted wrap">Login URL, API version, environment name, org alias, HTTP base URL, Commerce orgId / shortCode / siteId, client ids, client secrets, passwords, SLAS/HTTP tokens, and test-data variables. Secret values are stored in Connections and are not shown in this notice.</p>
             <label class="field"><span>Postman environment JSON</span><input class="input" type="file" data-import-env accept=".json,application/json"></label>
+            <label class="row small" style="gap:8px;cursor:pointer"><input type="checkbox" data-env-overwrite-all ${envOverwrite ? 'checked' : ''}> <span>Overwrite Connections fields that already have a value (login URL, HTTP base URL, Commerce org / short code / site, stored credentials)</span></label>
+            <p class="small muted wrap" style="margin:6px 0 0">A file with the same name as a stored environment replaces its values. Stored environments can be edited, overwritten, downloaded and deleted below.</p>
             <div data-env-import-out>${lastEnvImport.error ? errorBox(lastEnvImport.error) : lastEnvImport.result ? h`<div class="callout ok">${ic('check')}<div class="small wrap"><b>${lastEnvImport.result.environment && lastEnvImport.result.environment.name ? lastEnvImport.result.environment.name : 'Environment imported'}</b><div>${lastEnvImport.result.notice || (lastEnvImport.result.applied || []).join(' · ') || 'Connections updated.'}</div></div></div>` : ''}</div>
+            <div data-env-files class="mt"></div>
           </div></div>
           <div class="stack project-connect">
             ${connUi.sf === 'status' ? sfStatus() : sfWizard()}
@@ -603,6 +707,7 @@
             </details>
           </div>
           <div data-testout class="mt"></div>`);
+        loadEnvFiles();
       } else if (tab === 'integration') {
         drawIntegration();
       } else {
@@ -826,7 +931,7 @@
       const f = el.files && el.files[0];
       if (!f) return;
       try {
-        const r = await importEnvironmentFile(p.id, f);
+        const r = await importEnvironmentFile(p.id, f, { overwrite: envOverwrite });
         lastEnvImport.result = r;
         lastEnvImport.error = null;
         envImportToast(r);
@@ -839,6 +944,65 @@
       }
       el.value = '';
     }));
+    // Stored environment file: edit, overwrite from a file, make active, download, delete.
+    const envById = (envId) => envFiles.items.find((e) => e.id === envId);
+    on(view, 'change', '[data-env-overwrite-all]', (e, el) => { envOverwrite = el.checked; });
+    on(view, 'click', '[data-env-edit]', (e, el) => { const env = envById(el.dataset.envEdit); if (env) editEnvironment(env); });
+    on(view, 'change', '[data-env-overwrite]', async (e, el) => {
+      const f = el.files && el.files[0];
+      const env = envById(el.dataset.envOverwrite);
+      if (!f || !env) return;
+      const ok = await confirm({
+        title: `Overwrite “${env.name}”?`,
+        message: h`Every value of this environment is replaced with the values in <b>${f.name}</b>, and the Connections fields it fills (login URL, HTTP base URL, Commerce org / short code / site, stored credentials) are overwritten.`,
+        details: h`<div class="small muted">Values that exist only in the stored environment are removed. Download it first to keep a copy.</div>`,
+        confirmLabel: 'Overwrite', danger: true,
+      });
+      if (ok) {
+        try {
+          const r = await importEnvironmentFile(p.id, f, { overwrite: true, environmentId: env.id });
+          lastEnvImport.result = r;
+          lastEnvImport.error = null;
+          envImportToast(r);
+          await reloadConn();
+        } catch (err) {
+          lastEnvImport.error = err;
+          lastEnvImport.result = null;
+          toastError(err, 'Environment was not overwritten');
+          draw();
+        }
+      }
+      el.value = '';
+    });
+    on(view, 'click', '[data-env-activate]', (e, el) => withBusy(el, async () => {
+      try {
+        await api.post(`/api/lab/environments/${encodeURIComponent(el.dataset.envActivate)}/activate`, {});
+        toast('This environment is used when tests run.', 'ok', 'Environment active');
+        await loadEnvFiles();
+      } catch (err) { toastError(err, 'Not activated'); }
+    }));
+    on(view, 'click', '[data-env-download]', (e, el) => withBusy(el, async () => {
+      try {
+        const name = `${String(el.dataset.envName || 'environment').replace(/\W+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'environment'}.postman_environment.json`;
+        await api.download(`/api/lab/environments/${encodeURIComponent(el.dataset.envDownload)}/export`, name);
+        toast('Passwords, tokens and logins are left empty in the file.', 'ok', 'Environment downloaded');
+      } catch (err) { toastError(err, 'Download failed'); }
+    }));
+    on(view, 'click', '[data-env-delete]', async (e, el) => {
+      const ok = await confirm({
+        title: `Delete “${el.dataset.envName}”?`,
+        message: 'The stored environment file and its values are removed from this project. Tests that use its variables are blocked until another environment provides them.',
+        confirmLabel: 'Delete environment', danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.del(`/api/lab/environments/${encodeURIComponent(el.dataset.envDelete)}`);
+        lastEnvImport.result = null;
+        lastEnvImport.error = null;
+        toast('Environment deleted.', 'ok');
+        await reloadConn();
+      } catch (err) { toastError(err, 'Not deleted'); }
+    });
     on(view, 'click', '[data-open]', (e, el) => { connUi[el.dataset.open] = 'connect'; if (el.dataset.open === 'sf') wiz.sfMode = wiz.sfMode || p.mode || 'demo'; if (el.dataset.open === 'pm') wiz.pmSrc = wiz.pmSrc || ((conn.postman && conn.postman.workspace) ? 'workspace' : 'local'); draw(); });
     on(view, 'click', '[data-conn-edit]', (e, el) => { connUi[el.dataset.connEdit] = 'edit'; if (el.dataset.connEdit === 'sf') wiz.sfMode = wiz.sfMode || p.mode || 'demo'; if (el.dataset.connEdit === 'pm') wiz.pmSrc = wiz.pmSrc || ((conn.postman && conn.postman.workspace) ? 'workspace' : 'local'); draw(); });
     on(view, 'click', '[data-cancel]', (e, el) => { connUi[el.dataset.cancel] = 'status'; draw(); });

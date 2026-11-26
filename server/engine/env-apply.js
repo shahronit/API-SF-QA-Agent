@@ -77,7 +77,7 @@ function publicEnvironment(row) {
   if (!row) return row;
   const values = (row.values || row.envValues || []).map((v) => {
     const key = v && v.key;
-    const secret = Boolean(v && (v.secret || v.type === 'secret' || isSecretKey(key)));
+    const secret = Boolean(v && (v.secret || v.type === 'secret' || isPrivateVar(key, v.value)));
     return { key, value: secret ? '' : (v && v.value) || '', enabled: !v || v.enabled !== false, secret };
   });
   return { id: row.id, name: row.name, isActive: row.isActive, values };
@@ -145,7 +145,43 @@ function credentialEnvPairs(project, vars, { fillEmptyOnly = true, ref } = {}) {
   return { pairs, applied, prefix };
 }
 
-function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnly = true, loopback = false, writeEnv, ctx } = {}) {
+/** Logins, passwords and tokens belong to the stored environment file, never to project JSON. */
+function isPrivateVar(key, value) {
+  return isSecretKey(key) || envs.isPrivate(key, value);
+}
+
+/**
+ * Remove private values that earlier imports copied into project variables.
+ * A value is removed only when the active environment still provides that key, so no test loses a variable.
+ */
+function scrubProjectVariables() {
+  let changed = 0;
+  for (const p of repo.find('projects', '1=1', {})) {
+    const provided = new Set();
+    const activeEnv = envs.active(p.id);
+    for (const v of envs.normalizeValues(activeEnv && activeEnv.values)) if (v.enabled) provided.add(v.key);
+    const ic = { ...(p.integrationConfig || {}) };
+    const tdc = { ...(p.testDataConfig || {}) };
+    let hit = false;
+    const clean = (map) => {
+      if (!map || typeof map !== 'object') return map;
+      const out = { ...map };
+      for (const [k, v] of Object.entries(out)) {
+        if (provided.has(k) && isPrivateVar(k, v)) { delete out[k]; hit = true; }
+      }
+      return out;
+    };
+    if (tdc.variables) tdc.variables = clean(tdc.variables);
+    if (ic.postman && ic.postman.variables) ic.postman = { ...ic.postman, variables: clean(ic.postman.variables) };
+    if (hit) {
+      repo.update('projects', p.id, { integrationConfig: ic, testDataConfig: tdc });
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnly = true, loopback = false, writeEnv, ctx, targetId } = {}) {
   const doc = parseEnvDoc(raw);
   const { vars, secretKeys } = envMap(doc);
   const applied = [];
@@ -154,7 +190,7 @@ function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnl
     return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
   })() && (config.host === '127.0.0.1' || config.host === 'localhost'));
 
-  const envRow = envs.fromPostman(project.id, doc);
+  const envRow = envs.fromPostman(project.id, doc, { targetId });
   applied.push(`Environment “${envRow.name}”`);
 
   const p = repo.get('projects', project.id) || project;
@@ -187,7 +223,8 @@ function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnl
 
   const envName = pick(vars, ['environment', 'env']) || doc.name;
   const envWord = (config.environments || []).find((e) => new RegExp(`\\b${e}\\b`, 'i').test(String(envName || '')));
-  if (envWord && empty(p.environment)) {
+  // The project environment decides production safety. A file name never changes it, even on overwrite.
+  if (envWord && !p.environment) {
     patch.environment = envWord;
     applied.push(`Environment ${envWord}`);
   }
@@ -237,7 +274,12 @@ function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnl
 
   ic.postman = { ...(ic.postman || {}), variables: { ...((ic.postman || {}).variables || {}) } };
   for (const [k, v] of Object.entries(vars)) {
-    if (isSecretKey(k)) continue;
+    if (isPrivateVar(k, v)) {
+      // The run reads these from the stored environment file; project JSON keeps plain settings only.
+      delete tdc.variables[k];
+      delete ic.postman.variables[k];
+      continue;
+    }
     if (empty(tdc.variables[k])) tdc.variables[k] = v;
     if (empty(ic.postman.variables[k])) ic.postman.variables[k] = v;
   }
@@ -279,5 +321,5 @@ function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnl
 }
 
 module.exports = {
-  parseEnvDoc, envMap, isSecretKey, publicEnvironment, credentialEnvPairs, applyEnvironmentToProject,
+  parseEnvDoc, envMap, isSecretKey, isPrivateVar, publicEnvironment, credentialEnvPairs, applyEnvironmentToProject, scrubProjectVariables,
 };

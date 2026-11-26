@@ -614,7 +614,8 @@ route('POST', '/api/projects/:id/environment-import', (ctx) => {
   const overwrite = b.overwrite === true || ctx.query.overwrite === 'true';
   try {
     const loopback = isLoopback(ctx) && (config.host === '127.0.0.1' || config.host === 'localhost');
-    const result = applyEnvironmentToProject(p, raw, { user: ctx.user, fillEmptyOnly: !overwrite, loopback });
+    const targetId = b.environmentId ? String(b.environmentId) : undefined;
+    const result = applyEnvironmentToProject(p, raw, { user: ctx.user, fillEmptyOnly: !overwrite, loopback, targetId });
     return {
       ok: true,
       environment: result.environment,
@@ -624,7 +625,8 @@ route('POST', '/api/projects/:id/environment-import', (ctx) => {
       secretsSkipped: [],
       skippedKeys: [],
       variables: result.variables,
-      notice: `Imported environment “${result.environment.name}”. ${result.applied.join('; ') || 'Connections updated'}.`,
+      overwrite,
+      notice: `${overwrite ? 'Overwrote' : 'Imported'} environment “${result.environment.name}”. ${result.applied.join('; ') || 'Connections updated'}.`,
     };
   } catch (e) {
     throw new HttpError(400, e.message, { action: 'Export a Postman environment JSON ({ name, values }).' });

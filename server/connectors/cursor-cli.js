@@ -32,7 +32,10 @@ function cursorSettings(project) {
 
 /** True for the installer shim that cannot run `login` / `whoami` itself. */
 function isCursorIdeShim(bin) {
-  if (!bin || path.basename(bin) === 'agent' || path.basename(bin) === 'cursor-agent') return false;
+  const base = path.basename(bin || '').replace(/\.(exe|cmd|bat|com)$/i, '');
+  if (!bin || base === 'agent' || base === 'cursor-agent') return false;
+  // The Cursor editor launcher (…/resources/app/bin/cursor) opens the editor; it has no `whoami` / `login`.
+  if (/[\\/]resources[\\/]app[\\/]bin[\\/]cursor(\.cmd)?$/i.test(bin)) return true;
   try {
     const fd = fs.openSync(bin, 'r');
     const buf = Buffer.alloc(4000);

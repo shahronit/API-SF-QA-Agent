@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { applyAuth, isSalesforceTarget } = require('../engine/auth-apply');
+const { applyAuth, applyCaseAuth, isSalesforceTarget } = require('../engine/auth-apply');
 const { injectOAuthTokenBody } = require('../engine/oauth-inject');
 const { maskDeep, registerSecrets } = require('../lib/mask');
 const { secretValues } = require('../config');
@@ -162,5 +162,22 @@ test('JWT assertion placeholder is signed only for the jwt flow', () => {
   process.env[`SF_${REF}_AUTH_FLOW`] = 'refresh_token';
   assert.equal(injectOAuthTokenBody(PROJECT, { method: 'POST', path: '/services/oauth2/token', bodyRaw: body }), body);
   fs.unlinkSync(keyFile);
+});
+
+test('imported Basic auth is sent, and empty environment variables are reported', async () => {
+  const headers = {};
+  const sent = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', password: 'slas-private-secret' } } },
+    headers, query: {}, vars: {}, project: PROJECT, target: 'https://short.api.commercecloud.salesforce.com/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(sent.auth, 'none');
+  assert.equal(sent.blocked, undefined);
+  assert.equal(headers.Authorization, `Basic ${Buffer.from('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:slas-private-secret').toString('base64')}`);
+
+  const empty = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
+    headers: {}, query: {}, vars: { username: '', password: '' }, project: PROJECT, target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(empty.blocked.title, 'Basic auth credentials were not provided');
 });
 });

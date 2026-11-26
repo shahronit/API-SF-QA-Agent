@@ -276,4 +276,64 @@ async function applyAuth({ auth, authConfig = {}, headers, query, vars, missing,
   return { auth: mode || 'default', skipConnectorAuth: false };
 }
 
-module.exports = { applyAuth, authorizeUrl, fetchOAuthToken, isSalesforceTarget, SF_MODES, USER_MODES, setHeader, headerKey };
+function presentCredential(value) {
+  const s = String(value || '').trim();
+  return Boolean(s) && !/^\{\{[^}]+\}\}$/.test(s);
+}
+
+/**
+ * Apply auth stored on an imported test (`extra.auth`). Returns the auth mode
+ * the connector should use. `blocked` is set when Basic username/password are
+ * still empty so the run explains that instead of sending a header-less 401.
+ */
+async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
+  const extraAuth = (tc && tc.extra && tc.extra.auth) || null;
+  const type = String((extraAuth && extraAuth.type) || '').toLowerCase();
+  if (!extraAuth || !type || type === 'inherit') return { auth: (tc && tc.auth) || 'default', missing: [] };
+  if (type === 'basic') {
+    const missing = new Set();
+    const user = interpolate(String(extraAuth.username || extraAuth.user || ''), vars, missing);
+    const pass = interpolate(String(extraAuth.password || extraAuth.pass || ''), vars, missing);
+    // Postman environments often ship a description sentence where the value belongs
+    // ("The private client secret from SLAS admin"). That is treated as empty.
+    const sentence = (s, words) => String(s || '').trim().split(/\s+/).length >= words;
+    const userOk = presentCredential(user) && !sentence(user, 2);
+    const passOk = presentCredential(pass) && !sentence(pass, 4);
+    if (!userOk || !passOk) {
+      const why = (value) => (presentCredential(value) ? 'holds a description instead of a value' : 'is empty');
+      const which = !userOk && !passOk
+        ? `username ${why(user)} and the password ${why(pass)}`
+        : !userOk ? `username ${why(user)}` : `password ${why(pass)}`;
+      return {
+        auth: 'none',
+        missing: [...missing],
+        blocked: {
+          code: 'AUTH_CREDENTIALS_MISSING',
+          title: 'Basic auth credentials were not provided',
+          cause: `This request uses HTTP Basic. The ${which} on the test and in the active environment.`,
+          action: 'Open Connections, choose Edit on the environment file and fill these values. For SLAS, username is the private client id and password is the client secret.',
+          actionLabel: 'Check environment',
+          category: 'configuration',
+          evidence: [...missing].map((name) => `{{${name}}} is not set`),
+        },
+      };
+    }
+  }
+  const missing = new Set();
+  const result = await applyAuth({
+    auth: type === 'noauth' ? 'none' : type,
+    authConfig: extraAuth,
+    headers,
+    query,
+    vars,
+    missing,
+    project,
+    target,
+  });
+  return {
+    auth: result.skipConnectorAuth ? (result.auth || 'none') : ((tc && tc.auth) || 'default'),
+    missing: [...missing],
+  };
+}
+
+module.exports = { applyAuth, applyCaseAuth, authorizeUrl, fetchOAuthToken, isSalesforceTarget, SF_MODES, USER_MODES, setHeader, headerKey };

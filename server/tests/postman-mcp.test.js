@@ -258,7 +258,7 @@ test('exportEnvironment includes Commerce organization_id', () => {
 test('McpClient reports stderr when the process exits', async () => {
   const { McpClient } = require('../connectors/mcp');
   const client = new McpClient({
-    command: 'sh -c "echo missing POSTMAN_API_KEY >&2; exit 1"',
+    command: `"${process.execPath}" -e "console.error('missing POSTMAN_API_KEY');process.exit(1)"`,
     timeoutMs: 5000,
   });
   await assert.rejects(() => client.ensure(), (e) => {

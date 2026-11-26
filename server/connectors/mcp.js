@@ -54,6 +54,11 @@ class McpClient {
 
   async close() {
     if (this.proc) {
+      const { pid } = this.proc;
+      if (this.viaShell && pid) {
+        // Started through cmd.exe: end the whole tree so the MCP server does not outlive the shell.
+        try { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); } catch { /* fall through to kill */ }
+      }
       this.proc.kill();
       this.proc = null;
     }
@@ -141,7 +146,12 @@ class McpClient {
     const parts = this.command.match(/(?:[^\s"]+|"[^"]*")+/g).map((p) => p.replace(/^"|"$/g, ''));
     const env = this.env ? { ...process.env, ...this.env } : process.env;
     this.stderrTail = '';
-    this.proc = spawn(parts[0], parts.slice(1), { stdio: ['pipe', 'pipe', 'pipe'], env });
+    // Windows: npx / npm / pnpm / yarn are .cmd shims and only start through the shell.
+    const viaShell = process.platform === 'win32' && (/^(npx|npm|pnpm|yarn|bunx)$/i.test(parts[0]) || /\.(cmd|bat)$/i.test(parts[0]));
+    this.viaShell = viaShell;
+    this.proc = viaShell
+      ? spawn(this.command, [], { stdio: ['pipe', 'pipe', 'pipe'], env, shell: true, windowsHide: true })
+      : spawn(parts[0], parts.slice(1), { stdio: ['pipe', 'pipe', 'pipe'], env, windowsHide: true });
     this.proc.stdout.on('data', (chunk) => this.onStdout(chunk));
     this.proc.stderr.on('data', (chunk) => {
       this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-2000);

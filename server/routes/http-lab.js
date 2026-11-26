@@ -26,7 +26,10 @@ function wrap(fn) {
 // ── Environments ──
 route('GET', '/api/lab/environments', (ctx) => {
   const p = projectFrom(ctx);
-  return { items: envs.list(p.id), activeId: (envs.active(p.id) || {}).id || null };
+  const activeId = (envs.active(p.id) || {}).id || null;
+  // Connections shows a checklist: key, Set / Empty, and the value for plain settings only.
+  if (ctx.query.view === 'checklist') return { items: envs.list(p.id).map(envs.checklist), activeId };
+  return { items: envs.list(p.id), activeId };
 });
 
 route('POST', '/api/lab/environments', (ctx) => {
@@ -40,7 +43,16 @@ route('POST', '/api/lab/environments', (ctx) => {
 route('PUT', '/api/lab/environments/:id', (ctx) => {
   const row = repo.get('http_environments', ctx.params.id);
   if (!row) throw new HttpError(404, 'Environment not found.');
-  return envs.update(row.id, ctx.body);
+  const body = ctx.body || {};
+  if (body.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) throw new HttpError(400, 'The environment needs a name.');
+    const clash = envs.list(row.projectId).some((e) => e.id !== row.id && String(e.name).toLowerCase() === name.toLowerCase());
+    if (clash) throw new HttpError(409, `Another environment on this project is already named “${name}”.`, { action: 'Choose a different name, or delete the other environment first.' });
+  }
+  const next = envs.update(row.id, body);
+  audit('explorer', 'environment.updated', { user: ctx.user, projectId: row.projectId, detail: { name: next.name, keys: (next.values || []).length } });
+  return ctx.query.view === 'checklist' ? envs.checklist(next) : next;
 });
 
 route('POST', '/api/lab/environments/:id/duplicate', (ctx) => {
@@ -56,8 +68,10 @@ route('POST', '/api/lab/environments/:id/activate', (ctx) => {
 });
 
 route('DELETE', '/api/lab/environments/:id', (ctx) => {
+  const row = repo.get('http_environments', ctx.params.id);
   const r = envs.remove(ctx.params.id);
   if (!r) throw new HttpError(404, 'Environment not found.');
+  audit('explorer', 'environment.deleted', { user: ctx.user, projectId: row.projectId, detail: { name: row.name } });
   return r;
 });
 

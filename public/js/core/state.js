@@ -8,7 +8,7 @@
     meta: null,
     projects: [],
     projectId: store('projectId'),
-    theme: store('theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+    theme: store('theme') || 'dark',
     notifications: [],
 
     get project() { return this.projects.find((p) => p.id === this.projectId) || null; },

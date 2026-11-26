@@ -23,6 +23,7 @@ const envs = require('./environments');
 const { inferHttpOriginForProject, persistHttpOrigin } = require('./collection-import');
 const bodyEncode = require('./body-encode');
 const { injectOAuthTokenBody } = require('./oauth-inject');
+const { applyCaseAuth } = require('./auth-apply');
 
 const active = new Map(); // runId -> { emitter, stopRequested, done }
 const MAX_BODY = 200 * 1024;
@@ -496,6 +497,11 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
   }
   const { body, reqVars, headers, query } = round;
   let { endpoint, bodyRaw } = round;
+  const caseAuth = await applyCaseAuth({ tc, headers, query, vars: localVars, project, target: endpoint });
+  if (caseAuth.blocked) {
+    return blockedResult(base, { ...caseAuth.blocked, href: `/projects/${project.id}?tab=connection` });
+  }
+  const requestAuth = caseAuth.auth || tc.auth;
   if (typeof bodyRaw === 'string') {
     bodyRaw = injectOAuthTokenBody(project, { method: tc.method, path: endpoint, bodyRaw });
   } else if (typeof body === 'string') {
@@ -519,9 +525,9 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
 
   // 4. Execute
   let res;
-  const reqRecord = { method: tc.method, url: endpoint, apiType: tc.apiType, auth: tc.auth, headers: maskHeaders(headers), query, body: maskDeep(body !== undefined ? body : bodyRaw) };
+  const reqRecord = { method: tc.method, url: endpoint, apiType: tc.apiType, auth: requestAuth, headers: maskHeaders(headers), query, body: maskDeep(body !== undefined ? body : bodyRaw) };
   try {
-    const reqArgs = { method: tc.method, path: endpoint, headers, query, body, bodyRaw, auth: tc.auth, apiType: tc.apiType === 'SOAP' ? 'SOAP' : tc.apiType, timeoutMs: tc.timeoutMs };
+    const reqArgs = { method: tc.method, path: endpoint, headers, query, body, bodyRaw, auth: requestAuth, apiType: tc.apiType === 'SOAP' ? 'SOAP' : tc.apiType, timeoutMs: tc.timeoutMs };
     res = await sf.request(reqArgs);
     // Asynchronous Salesforce work (Bulk 2.0 jobs …): tests tagged `poll` re-issue the request until
     // their assertions pass (up to 15 × 2 s). Live orgs only — the demo simulator answers immediately.

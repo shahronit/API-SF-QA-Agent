@@ -3,7 +3,7 @@
 (() => {
   const QA = window.QA;
   const ROUTES = [
-    ['/', 'dashboard'], ['/dashboard', 'dashboard'],
+    ['/', 'home'], ['/dashboard', 'dashboard'],
     ['/workflow', 'workflow'], ['/workflow/:step', 'workflow'],
     ['/projects/new', 'projects'], ['/projects', 'projects'], ['/projects/:id', 'projects'],
     ['/explorer', 'explorer'],
@@ -62,7 +62,7 @@
     cleanup = null;
     document.getElementById('overlay-root').innerHTML = '';
     if (!m || !QA.pages[m.page]) {
-      view.innerHTML = String(QA.ui.empty({ icon: 'compass', title: 'Page not found', text: `${url.pathname} does not exist in this application.`, action: QA.ui.h`<a class="btn primary" href="/" data-link>Go to dashboard</a>` }));
+      view.innerHTML = String(QA.ui.empty({ icon: 'compass', title: 'Page not found', text: `${url.pathname} does not exist in this application.`, action: QA.ui.h`<a class="btn primary" href="/" data-link>Go to the start screen</a>` }));
       setCrumbs([{ label: 'Not found' }]);
       return;
     }

@@ -9,30 +9,45 @@
   const WF_NAME = {
     connect: '1. Connect', create: '2. Create tests', run: '3. Run', report: '4. Report',
   };
-  const NAV = [
-    { label: 'Start here', items: [['/projects/new', 'New project', 'plus'], ['/projects', 'All projects', 'folder'], ['/workflow', 'How QA works', 'layers']] },
-    { label: 'This project', items: [['/', 'Dashboard', 'dashboard'], ['/stories', 'Jira tickets', 'bookmark'], ['/testcases', 'Tests', 'list'], ['/execution', 'Run tests', 'play'], ['/defects', 'Defects', 'alert', 'defects'], ['/reports', 'Reports', 'chart']] },
-    { label: 'Tools', items: [['/explorer', 'Try an API', 'code'], ['/automation', 'HTTP / Postman', 'zap'], ['/traceability', 'Traceability', 'tree'], ['/agent', 'Ask the assistant', 'sparkles'], ['/logs', 'Audit log', 'history']] },
+  // Everyday use is two screens: the sentence box and Connections. Everything else sits under Advanced.
+  const ADVANCED = [
+    ['/dashboard', 'Dashboard', 'dashboard'], ['/stories', 'Jira tickets', 'bookmark'], ['/testcases', 'Tests', 'list'], ['/execution', 'Run tests', 'play'], ['/defects', 'Defects', 'alert', 'defects'], ['/reports', 'Reports', 'chart'],
+    ['/explorer', 'Try an API', 'code'], ['/automation', 'HTTP / Postman', 'zap'], ['/traceability', 'Traceability', 'tree'], ['/agent', 'Ask the assistant', 'sparkles'], ['/logs', 'Audit log', 'history'],
+    ['/projects', 'All projects', 'folder'], ['/projects/new', 'New project', 'plus'], ['/workflow', 'How QA works', 'layers'],
   ];
+  const ADV_KEY = 'qa.nav.advanced';
+  const connectionsHref = () => (S.project ? `/projects/${S.project.id}?tab=connection` : '/projects/new');
+  const mainItems = () => [['/', 'Test an API', 'sparkles'], [connectionsHref(), S.project ? 'Connections' : 'New project', S.project ? 'link' : 'plus']];
+  const advancedPinned = () => { try { return localStorage.getItem(ADV_KEY) === '1'; } catch { return false; } };
   const counts = { defects: 0 };
 
   function renderNav() {
     const path = QA.router.path;
+    const p = S.project;
+    const onConnections = Boolean(p) && path === `/projects/${p.id}`;
     const active = (href) => {
-      if (href === '/') return path === '/' || path === '/dashboard';
-      if (href === '/projects') return path === '/projects' || (path.startsWith('/projects/') && path !== '/projects/new');
+      if (href === '/') return path === '/';
+      if (href === connectionsHref()) return p ? onConnections : path === '/projects/new';
+      if (href === '/projects') return path === '/projects' || (path.startsWith('/projects/') && path !== '/projects/new' && !onConnections);
       if (href === '/projects/new') return path === '/projects/new';
       return path === href || path.startsWith(`${href}/`) || (href === '/stories' && path.startsWith('/generate')) || (href === '/traceability' && path === '/regression');
     };
-    const p = S.project;
+    const link = ([href, label, icon, countKey]) => h`<a href="${href}" data-link class="${active(href) ? 'active' : ''}" ${active(href) ? raw('aria-current="page"') : ''} title="${label}">${ic(icon)}<span>${label}</span>${countKey && counts[countKey] ? h`<span class="count" title="Open defects">${counts[countKey]}</span>` : ''}</a>`;
+    const main = mainItems();
+    const inAdvanced = !main.some(([href]) => active(href));
+    const open = advancedPinned() || inAdvanced;
     const wf = p && p.workflow;
-    const wfHtml = wf ? h`<div class="nav-group"><div class="nav-label">Checklist for this project</div>${wf.steps.map((s) => {
+    const wfHtml = wf ? h`<div class="nav-label nav-sub">Checklist for this project</div>${wf.steps.map((s) => {
       const href = `/workflow/${s.id}`;
       const on = path === href || (path === '/workflow' && s.id === wf.currentStep);
       const m = (QA.workflow && QA.workflow.mark) ? QA.workflow.mark(s.status, on || s.id === wf.currentStep) : ic('circle', 'icon-sm');
       return h`<a href="${href}" data-link class="wf-link ${on ? 'active' : ''}" ${on ? raw('aria-current="page"') : ''} title="${(s.help || s.label) + ' · ' + s.status.replace(/_/g, ' ')}">${m}<span class="truncate">${WF_NAME[s.id] || s.label}</span></a>`;
-    })}</div>` : '';
-    $('nav').innerHTML = String(h`<a class="nav-cta" href="/projects/new" data-link>${ic('plus')}<span>New project</span></a>${NAV.map((g) => h`<div class="nav-group"><div class="nav-label">${g.label}</div>${g.items.map(([href, label, icon, countKey]) => h`<a href="${href}" data-link class="${active(href) ? 'active' : ''} ${href === '/projects/new' ? 'nav-new' : ''}" ${active(href) ? raw('aria-current="page"') : ''} title="${label}">${ic(icon)}<span>${label}</span>${countKey && counts[countKey] ? h`<span class="count" title="Open defects">${counts[countKey]}</span>` : ''}</a>`)}</div>`)}${wfHtml}`);
+    })}` : '';
+    $('nav').innerHTML = String(h`<div class="nav-group">${main.map(link)}</div>
+      <div class="nav-group nav-adv ${open ? 'open' : ''}">
+        <button type="button" class="nav-toggle" data-adv aria-expanded="${open ? 'true' : 'false'}" aria-controls="nav-adv-items">${ic('chevronRight')}<span>Advanced</span>${!open && counts.defects ? h`<span class="count" title="Open defects">${counts.defects}</span>` : ''}</button>
+        <div class="nav-adv-items ${open ? '' : 'hidden'}" id="nav-adv-items">${ADVANCED.map(link)}${wfHtml}</div>
+      </div>`);
   }
 
   function renderSidebarFoot() {
@@ -123,7 +138,7 @@
     let items = [];
     let idx = 0;
     const close = () => scrim.remove();
-    const pages = NAV.flatMap((g) => g.items.map(([href, label, icon]) => ({ type: 'page', title: label, href, icon })));
+    const pages = [...mainItems(), ...ADVANCED].map(([href, label, icon]) => ({ type: 'page', title: label, href, icon }));
     const draw = (groups) => {
       items = groups.flatMap((g) => g.items);
       idx = Math.min(idx, Math.max(0, items.length - 1));
@@ -172,7 +187,21 @@
     $('menu-btn').innerHTML = ic('menu');
     $('search-ico').innerHTML = ic('search');
     $('menu-btn').addEventListener('click', () => $('sidebar').classList.toggle('open'));
-    $('nav').addEventListener('click', () => $('sidebar').classList.remove('open'));
+    $('nav').addEventListener('click', (e) => {
+      if (e.target.closest('[data-adv]')) {
+        const items = $('nav-adv-items');
+        const willOpen = items.classList.contains('hidden');
+        try { localStorage.setItem(ADV_KEY, willOpen ? '1' : '0'); } catch { /* private mode */ }
+        if (willOpen) { renderNav(); return; }
+        // Closing while on an Advanced page still hides the list until the next navigation.
+        items.classList.add('hidden');
+        const group = items.closest('.nav-adv');
+        group.classList.remove('open');
+        group.querySelector('[data-adv]').setAttribute('aria-expanded', 'false');
+        return;
+      }
+      if (e.target.closest('a')) $('sidebar').classList.remove('open');
+    });
     $('search-btn').addEventListener('click', openPalette);
     document.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }

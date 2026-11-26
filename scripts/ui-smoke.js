@@ -64,7 +64,8 @@ async function idle(win, ms = 120) {
 
 function viewErrors(doc, label) {
   const view = doc.getElementById('view');
-  const errs = view.querySelectorAll('.callout.error').filter((c) => !/production|Production/.test(c.textContent));
+  // A red verdict on the home screen reports failed tests; it is a result, and the page itself rendered fine.
+  const errs = view.querySelectorAll('.callout.error').filter((c) => !/production|Production/.test(c.textContent) && !c.classList.contains('home-verdict'));
   for (const e of errs) problems.push(`${label}: error state rendered — ${e.textContent.trim().slice(0, 200)}`);
   const overlayErrs = doc.getElementById('overlay-root').querySelectorAll('.callout.error').filter((c) => !/production|Production/.test(c.textContent));
   for (const e of overlayErrs) problems.push(`${label}: overlay error — ${e.textContent.trim().slice(0, 200)}`);
@@ -109,7 +110,7 @@ async function main() {
     const QA = win.QA;
     const runs = await (await fetch(`${BASE}/api/runs?projectId=PRJ-001&pageSize=1`)).json();
     const latest = runs.items[0].id;
-    const routes = ['/', '/?scope=all', '/workflow', '/workflow/project', '/workflow/postman', '/projects', '/projects/new', '/projects/PRJ-001', '/projects/PRJ-001?tab=connection', '/projects/PRJ-001?tab=integration', '/stories', '/stories/DEMO-102', '/stories/DEMO-102?proposal=GEN-0002', '/scenarios', '/testcases', '/testcases?id=TC-00028', '/execution', `/execution/${latest}`, `/execution/${latest}?tab=analysis`, `/execution/${latest}?tab=data`, '/defects', '/traceability', '/regression?story=DEMO-102', '/explorer', '/explorer?object=Account', `/explorer?fromResult=${latest}-0027`, '/testdata', '/contracts', '/reports', '/automation', '/insights', '/agent', '/logs', '/nope'];
+    const routes = ['/', '/dashboard', '/dashboard?scope=all', '/workflow', '/workflow/project', '/workflow/postman', '/projects', '/projects/new', '/projects/PRJ-001', '/projects/PRJ-001?tab=connection', '/projects/PRJ-001?tab=integration', '/stories', '/stories/DEMO-102', '/stories/DEMO-102?proposal=GEN-0002', '/scenarios', '/testcases', '/testcases?id=TC-00028', '/execution', `/execution/${latest}`, `/execution/${latest}?tab=analysis`, `/execution/${latest}?tab=data`, '/defects', '/traceability', '/regression?story=DEMO-102', '/explorer', '/explorer?object=Account', `/explorer?fromResult=${latest}-0027`, '/testdata', '/contracts', '/reports', '/automation', '/insights', '/agent', '/logs', '/nope'];
     for (const r of routes) {
       const before = problems.length;
       QA.router.go(r);
@@ -220,6 +221,22 @@ async function main() {
       doc.querySelector('#view [data-form]').dispatchEvent(new Event('submit', { bubbles: true })); await idle(win, 300);
       if (!/Analyze|Discover|Report/.test($('#view [data-log]').textContent)) throw new Error('no agent reply');
     });
+    await step('home: a written call is saved, run and shown on the same screen', async () => {
+      QA.router.go('/'); await idle(win);
+      if (!/What do you want to test\?/.test($('#view h1').textContent)) throw new Error('home heading missing');
+      if (!$('nav a[href="/"]') || !$('nav a[href="/projects/PRJ-001?tab=connection"]')) throw new Error('sidebar must lead with Test an API and Connections');
+      if (!$('nav [data-adv]')) throw new Error('Advanced group missing');
+      $('#view #say').value = 'GET /services/data/v62.0/limits';
+      $('#view [data-form]').dispatchEvent(new Event('submit', { bubbles: true }));
+      for (let i = 0; i < 40 && !/Passed|Failed|Blocked|Nothing was run/.test($('#view [data-out]').textContent); i++) await sleep(250);
+      await idle(win);
+      const text = $('#view [data-out]').textContent;
+      if (!/Passed/.test(text)) throw new Error(`expected a pass on the home screen, got: ${text.replace(/\s+/g, ' ').slice(0, 300)}`);
+      if (!$('#view [data-result]')) throw new Error('result row has no Details control');
+      $('#view #say').value = 'test the loyalty points balance';
+      $('#view [data-form]').dispatchEvent(new Event('submit', { bubbles: true })); await idle(win, 300);
+      if (!/Nothing was run/.test($('#view [data-out]').textContent)) throw new Error('an unmatched sentence must say what is missing');
+    });
     await step('command palette search', async () => {
       QA.router.go('/'); await idle(win);
       click($('#search-btn')); await idle(win);
@@ -229,8 +246,11 @@ async function main() {
     });
     await step('theme toggle + notifications', async () => { click($('#theme-btn')); click($('#notif-btn')); click($('#theme-btn')); });
   } finally {
+    const closed = new Promise((resolve) => srv.once('exit', resolve));
     srv.kill();
-    if (!KEEP) for (const f of [DB, `${DB}-wal`, `${DB}-shm`]) fs.rmSync(f, { force: true });
+    await Promise.race([closed, sleep(5000)]);
+    // Windows releases the SQLite file a moment after the server exits.
+    if (!KEEP) for (const f of [DB, `${DB}-wal`, `${DB}-shm`]) { try { fs.rmSync(f, { force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* temp file; the OS cleans it up */ } }
   }
   if (problems.length) { console.log(`\n${problems.length} problem(s):`); for (const p of problems) console.log(` - ${p}`); process.exit(1); }
   console.log('\nUI smoke test passed.');

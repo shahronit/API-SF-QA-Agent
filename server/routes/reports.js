@@ -7,6 +7,7 @@ const { repo, all, get, now, audit, nextId } = require('../db');
 const { config } = require('../config');
 const reports = require('../engine/reports');
 const postman = require('../engine/postman');
+const playwrightExport = require('../engine/playwright-export');
 const runner = require('../engine/runner');
 const { salesforceFor, connectorFor, postmanFor } = require('../connectors');
 const { generateSuite } = require('../engine/generator');
@@ -23,6 +24,7 @@ const { normalizeCollection, detectHints, matchProject, projectPayload } = requi
 const { parseEnvDoc, applyEnvironmentToProject } = require('../engine/env-apply');
 const { selectTests, withDependencies } = require('./runs');
 const { checkOperation, isProduction } = require('../engine/safety');
+const { testThis } = require('./simple-test');
 
 // ── Dashboard ──
 function dashFilters(q) {
@@ -132,12 +134,57 @@ route('GET', '/api/reports/:runId', (ctx) => {
 });
 
 // ── Postman / Newman ──
+/**
+ * Saved tests for a script download: every runnable test of the project, the given ids,
+ * or the tests of one run (`runId`), optionally narrowed by priority / test type.
+ */
+function testsForExport(p, q) {
+  const list = (v) => (v ? String(v).split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+  let ids = list(q.ids);
+  if (q.runId) {
+    const run = repo.get('runs', q.runId);
+    if (!run || run.projectId !== p.id) throw new HttpError(404, `Run ${q.runId} was not found in this project.`);
+    ids = all('SELECT DISTINCT testCaseId FROM run_results WHERE runId = $r', { r: run.id }).map((r) => r.testCaseId).filter(Boolean);
+    if (!ids.length) throw new HttpError(404, `Run ${run.id} has no saved tests to download yet.`, { action: 'Wait for the run to finish, then download again.' });
+  }
+  const tests = selectTests(p, { testCaseIds: ids, filter: { priority: list(q.priority), testType: list(q.testType) } });
+  if (!tests.length) {
+    throw new HttpError(404, 'There are no saved tests to download.', {
+      action: 'Create a test first: type what to test on the start screen, name a Jira ticket or share a file.',
+      href: '/', actionLabel: 'Test an API',
+    });
+  }
+  return tests;
+}
+
 route('GET', '/api/postman/collection', (ctx) => {
   const p = projectFrom(ctx);
-  const tests = selectTests(p, { testCaseIds: ctx.query.ids ? ctx.query.ids.split(',') : undefined, filter: { priority: ctx.query.priority ? ctx.query.priority.split(',') : undefined, testType: ctx.query.testType ? ctx.query.testType.split(',') : undefined } });
+  const tests = testsForExport(p, ctx.query);
   const col = postman.exportCollection(p, tests);
-  audit('automation', 'postman.exported', { user: ctx.user, projectId: p.id, detail: { tests: tests.length } });
+  audit('automation', 'postman.exported', { user: ctx.user, projectId: p.id, detail: { tests: tests.length, runId: ctx.query.runId || undefined } });
   return raw(JSON.stringify(col, null, 2), { 'Content-Type': MIME.json, 'Content-Disposition': `attachment; filename="${p.id}.postman_collection.json"` });
+});
+
+// ── Playwright ──
+route('GET', '/api/playwright/script', (ctx) => {
+  const p = projectFrom(ctx);
+  const tests = testsForExport(p, ctx.query);
+  const spec = playwrightExport.exportSpec(p, tests, { runId: ctx.query.runId });
+  audit('automation', 'playwright.exported', { user: ctx.user, projectId: p.id, detail: { tests: spec.tests, runId: ctx.query.runId || undefined } });
+  return raw(spec.text, { 'Content-Type': 'text/javascript; charset=utf-8', 'Content-Disposition': `attachment; filename="${spec.file}"` });
+});
+
+/** What a download would contain, so the screen can say "3 tests" before the file is saved. */
+route('GET', '/api/exports/summary', (ctx) => {
+  const p = projectFrom(ctx);
+  let tests = [];
+  try { tests = testsForExport(p, ctx.query); } catch (e) { if (!(e instanceof HttpError) || e.status !== 404) throw e; }
+  return {
+    projectId: p.id,
+    tests: tests.length,
+    ids: tests.map((t) => t.id),
+    files: { postman: `${p.id}.postman_collection.json`, playwright: `${p.id}.api.spec.js`, environment: `${String(p.environment || 'environment').toLowerCase()}.postman_environment.json` },
+  };
 });
 
 route('GET', '/api/postman/environment', (ctx) => {
@@ -309,6 +356,8 @@ const MODE_HELP = {
 const AGENT_NOT = 'This assistant is a command bar, not an LLM that freely designs tests. It matches phrases (analyze STORY-1, run P0, test creating a Contact, GET https://…). Generation is a Jira + describe rule engine; Cursor/Gemini only add proposals if you are logged in. Pass/fail comes from the HTTP runner after you approve tests.';
 
 route('POST', '/api/agent/command', async (ctx) => {
+  // Home screen: one sentence, a Jira key or a shared file → saved tests → immediate run.
+  if (ctx.body.action === 'test-this') return testThis(ctx);
   const text = String(ctx.body.text || '').trim();
   if (!text) throw new HttpError(400, 'Type a command, e.g. "Run only P0 and P1 tests".');
   let p = ctx.body.projectId ? getProject(ctx.body.projectId) : null;

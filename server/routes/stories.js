@@ -190,6 +190,22 @@ async function resolveStory(p, storyKey, { fetchIfMissing = true } = {}) {
   return story;
 }
 
+/** Latest text of a story: re-read from Jira when it is reachable, otherwise the cached copy. */
+async function refreshStory(p, storyKey) {
+  const cached = repo.one('stories', 'projectId = $p AND key = $k', { p: p.id, k: storyKey });
+  const jira = jiraFor(p);
+  if (!jira.available) {
+    if (cached) return cached;
+    throw new HttpError(404, `${storyKey} is not saved on this project and Jira is not connected.`, { ...jira.unavailableExplanation(), href: `/projects/${p.id}?tab=connection`, actionLabel: 'Connect Jira' });
+  }
+  try {
+    return upsertStory(p.id, await jira.getIssue(storyKey), p.mode === 'demo' ? 'demo-jira' : 'jira');
+  } catch (e) {
+    if (cached) return cached;
+    throw new HttpError(404, e.explanation ? e.explanation.title : e.message, e.explanation || {});
+  }
+}
+
 // ── Generation ──
 async function proposeSuite(p, story, user, opts = {}) {
   const sf = salesforceFor(p);
@@ -545,4 +561,4 @@ route('POST', '/api/regression/impact', (ctx) => {
   return { objects: [...objects], impacted: [...impacted, ...p0], label: 'RECOMMENDED' };
 });
 
-module.exports = { upsertStory, storyCoverage, proposeSuite, INPUT_SOURCES, normalizeInputSource, ensureDocStory, requestedStoryKeys };
+module.exports = { upsertStory, storyCoverage, proposeSuite, refreshStory, INPUT_SOURCES, normalizeInputSource, ensureDocStory, requestedStoryKeys };

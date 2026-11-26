@@ -49,7 +49,8 @@
             <div class="field"><span>Priority</span>${C.chipGroup('xp', m.priorities, [])}</div>
             <div class="field"><span>Test type</span>${C.chipGroup('xt', m.testTypes, [])}</div>
             <div class="callout info">${ic('lock')}<div class="small">Requests use <code>{{baseUrl}}</code> and <code>{{accessToken}}</code>. No secrets are written to the file. <code>{{organization_id}}</code> is filled from the connected org or Test data.</div></div>
-            <div class="row"><button class="btn primary" data-act="col">${ic('download')} Download collection</button><button class="btn" data-act="env">${ic('download')} Download ${p.environment} environment</button></div>
+            <div class="row wrap"><button class="btn primary" data-act="col">${ic('download')} Download collection</button><button class="btn" data-act="pw">${ic('download')} Download Playwright script</button><button class="btn" data-act="env">${ic('download')} Download ${p.environment} environment</button></div>
+            <p class="small muted" style="margin:0">Both files hold every saved test of this project, including tests created from a sentence, a Jira ticket or a shared file. The Playwright script runs with <code>npx playwright test ${p.id}.api.spec.js</code> and reads secrets from <code>QA_&lt;NAME&gt;</code> variables or the environment file.</p>
           </div></div>` : h`<div class="card"><div class="card-body">${empty({ title: 'No project selected yet', text: 'Import a collection and we will pick or create the project. Or create a project first.', action: h`<a class="btn" href="/projects/new" data-link data-act="new">${ic('plus')} New project</a>` })}</div></div>`}
         </div>
         ${p ? h`<div class="grid g-2 mt">
@@ -69,6 +70,7 @@
       on(view, 'click', '[data-chip]', (e, el) => { const s = sel[el.dataset.chip]; s.has(el.dataset.value) ? s.delete(el.dataset.value) : s.add(el.dataset.value); el.classList.toggle('on'); el.setAttribute('aria-pressed', s.has(el.dataset.value)); });
       if (p) {
         on(view, 'click', '[data-act=col]', (e, el) => withBusy(el, async () => { try { await api.download(`/api/postman/collection${api.qs({ projectId: p.id, priority: [...sel.xp], testType: [...sel.xt] })}`, `${p.id}.postman_collection.json`); toast('Collection downloaded. Fill credentials in your Postman environment, not in the collection.', 'ok'); } catch (err) { toastError(err, 'Export failed'); } }));
+        on(view, 'click', '[data-act=pw]', (e, el) => withBusy(el, async () => { try { await api.download(`/api/playwright/script${api.qs({ projectId: p.id, priority: [...sel.xp], testType: [...sel.xt] })}`, `${p.id}.api.spec.js`); toast('Playwright script downloaded. Set the QA_<NAME> values listed at the top of the file, then run npx playwright test.', 'ok'); } catch (err) { toastError(err, 'Export failed'); } }));
         on(view, 'click', '[data-act=env]', (e, el) => withBusy(el, async () => { try { await api.download(`/api/postman/environment?projectId=${p.id}`, `${p.environment.toLowerCase()}.postman_environment.json`); } catch (err) { toastError(err, 'Export failed'); } }));
         on(view, 'click', '[data-act=newman]', (e, el) => withBusy(el, async () => {
           const out = view.querySelector('[data-newman]');

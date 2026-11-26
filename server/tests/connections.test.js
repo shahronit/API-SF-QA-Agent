@@ -168,6 +168,39 @@ test('a SLAS token request is form-encoded with Basic auth', async () => {
   }
 });
 
+test('a token request keeps Basic auth supplied on the test', async () => {
+  const { CommerceCloudConnector } = require('../connectors/commerce-cloud');
+  const orig = global.fetch;
+  let seen;
+  global.fetch = async (url, opts) => {
+    seen = { headers: opts.headers, body: String(opts.body) };
+    return { ok: true, status: 200, statusText: 'OK', text: async () => '{"access_token":"x"}', headers: { forEach() {} } };
+  };
+  try {
+    const basic = `Basic ${Buffer.from('client-from-request:secret-from-request').toString('base64')}`;
+    const cc = new CommerceCloudConnector({
+      id: 'P-KEEP',
+      credentialRef: 'SLASKEEP',
+      integrationConfig: { commerce: { shortCode: 'vqa8a34l', orgId: 'f_ecom_blnk_003', siteId: 'PCL', credentialRef: 'SLASKEEP' } },
+    });
+    const res = await cc.request({
+      method: 'POST',
+      path: '/shopper/auth/v1/organizations/f_ecom_blnk_003/oauth2/token',
+      headers: { Authorization: basic },
+      body: { grant_type: 'client_credentials', channel_id: 'PCL' },
+      auth: 'none',
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seen.headers.Authorization, basic);
+    assert.equal(seen.headers['Content-Type'], 'application/x-www-form-urlencoded');
+    assert.match(seen.body, /grant_type=client_credentials/);
+    assert.match(seen.body, /channel_id=PCL/);
+    assert.doesNotMatch(seen.body, /client_id=/);
+  } finally {
+    global.fetch = orig;
+  }
+});
+
 test('salesforceFor demo is unchanged (simulator, not MCP)', () => {
   const sf = salesforceFor(project());
   assert.equal(sf.kind, 'demo');

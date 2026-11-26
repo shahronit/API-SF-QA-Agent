@@ -496,6 +496,217 @@ test('DELETE project removes it instead of only archiving', async () => {
   assert.equal(hid.body.archived, true);
 });
 
+async function finishedRun(runId) {
+  for (let i = 0; i < 120; i++) {
+    const r = await api('GET', `/api/runs/${runId}`);
+    if (r.status === 200 && !r.body.active && r.body.status !== 'running') return r.body;
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  throw new Error(`run ${runId} did not finish`);
+}
+
+test('a stored environment file can be edited, overwritten and deleted without exposing private values', async () => {
+  const created = await api('POST', '/api/projects', { name: 'Env edit throwaway', environment: 'QA', mode: 'demo', apiVersion: '62.0' });
+  assert.equal(created.status, 200, created.text.slice(0, 300));
+  const pid = created.body.id;
+  const imported = await api('POST', `/api/projects/${pid}/environment-import`, {
+    environment: {
+      name: 'Shop QA',
+      values: [
+        { key: 'host', value: 'https://{{shortCode}}.api.shop.example' },
+        { key: 'shortCode', value: 'abc12345' },
+        { key: 'username', value: '' },
+        { key: 'ecom_customer_pw', value: 'pw-zzzz-12345' },
+        { key: 'ecom_customer_login', value: 'shopper@example.com' },
+      ],
+    },
+  });
+  assert.equal(imported.status, 200, imported.text.slice(0, 300));
+  assert.doesNotMatch(imported.text, /pw-zzzz-12345|shopper@example\.com/);
+  const project = await api('GET', `/api/projects/${pid}`);
+  assert.doesNotMatch(project.text, /pw-zzzz-12345|shopper@example\.com/, 'private values stay out of project JSON');
+
+  const list = await api('GET', `/api/lab/environments?projectId=${pid}&view=checklist`);
+  assert.equal(list.status, 200);
+  assert.doesNotMatch(list.text, /pw-zzzz-12345|shopper@example\.com/);
+  assert.equal(list.body.items.length, 1);
+  const env = list.body.items[0];
+  const row = (e, key) => e.values.find((v) => v.key === key);
+  assert.deepEqual({ hidden: row(env, 'ecom_customer_pw').hidden, set: row(env, 'ecom_customer_pw').set, value: row(env, 'ecom_customer_pw').value }, { hidden: true, set: true, value: '' });
+  assert.equal(row(env, 'username').set, false);
+  assert.equal(row(env, 'shortCode').value, 'abc12345');
+
+  // Update: change a plain value, fill the empty username, keep the hidden password untouched, rename.
+  const saved = await api('PUT', `/api/lab/environments/${env.id}?view=checklist`, {
+    name: 'Shop QA v2',
+    values: [
+      { key: 'host', value: 'https://{{shortCode}}.api.shop.example' },
+      { key: 'shortCode', value: 'zzz99999' },
+      { key: 'username', value: 'client-one' },
+      { key: 'ecom_customer_pw', keep: true },
+      { key: 'customer_login', origKey: 'ecom_customer_login', keep: true },
+    ],
+  });
+  assert.equal(saved.status, 200, saved.text.slice(0, 300));
+  assert.equal(saved.body.name, 'Shop QA v2');
+  assert.doesNotMatch(saved.text, /pw-zzzz-12345|shopper@example\.com/);
+  const full = await api('GET', `/api/lab/environments?projectId=${pid}`);
+  const stored = Object.fromEntries(full.body.items[0].values.map((v) => [v.key, v.value]));
+  assert.equal(stored.ecom_customer_pw, 'pw-zzzz-12345', 'a kept value is preserved');
+  assert.equal(stored.customer_login, 'shopper@example.com', 'a renamed key keeps its value');
+  assert.equal(stored.username, 'client-one');
+  assert.equal(stored.shortCode, 'zzz99999');
+  const noName = await api('PUT', `/api/lab/environments/${env.id}`, { name: '  ' });
+  assert.equal(noName.status, 400);
+
+  // Overwrite: a file with another name replaces this environment and the Connections fields.
+  const over = await api('POST', `/api/projects/${pid}/environment-import`, {
+    environmentId: env.id,
+    overwrite: true,
+    environment: { name: 'Shop UAT', values: [{ key: 'shortCode', value: 'new77777' }, { key: 'siteId', value: 'SiteB' }] },
+  });
+  assert.equal(over.status, 200, over.text.slice(0, 300));
+  assert.match(over.body.notice, /Overwrote/);
+  const after = await api('GET', `/api/lab/environments?projectId=${pid}&view=checklist`);
+  assert.equal(after.body.items.length, 1, 'overwrite replaces the file instead of adding one');
+  assert.equal(after.body.items[0].id, env.id);
+  assert.equal(after.body.items[0].name, 'Shop UAT');
+  assert.deepEqual(after.body.items[0].values.map((v) => v.key), ['shortCode', 'siteId']);
+  const p2 = await api('GET', `/api/projects/${pid}`);
+  assert.equal(p2.body.integrationConfig.commerce.shortCode, 'new77777');
+
+  // Export leaves private values blank; delete removes the file.
+  const exported = await api('GET', `/api/lab/environments/${env.id}/export`);
+  assert.equal(exported.status, 200);
+  assert.equal(exported.body.name, 'Shop UAT');
+  const gone = await api('DELETE', `/api/lab/environments/${env.id}`);
+  assert.equal(gone.status, 200);
+  const empty = await api('GET', `/api/lab/environments?projectId=${pid}&view=checklist`);
+  assert.equal(empty.body.items.length, 0);
+  assert.equal((await api('DELETE', `/api/lab/environments/${env.id}`)).status, 404);
+  await api('DELETE', `/api/projects/${pid}`);
+});
+
+test('saved tests download as a Postman collection and a Playwright script', async () => {
+  const vm = require('node:vm');
+  const created = await api('POST', '/api/projects', { name: 'Download demo', environment: 'QA', mode: 'demo', apiVersion: '62.0' });
+  assert.equal(created.status, 200, created.text.slice(0, 300));
+  const pid = created.body.id;
+
+  const none = await api('GET', `/api/playwright/script?projectId=${pid}`);
+  assert.equal(none.status, 404);
+  assert.match(none.text, /no saved tests/i);
+  assert.equal((await api('GET', `/api/exports/summary?projectId=${pid}`)).body.tests, 0);
+
+  const said = await api('POST', '/api/agent/command', { action: 'test-this', projectId: pid, text: 'GET /services/data/v62.0/limits' });
+  assert.equal(said.body.kind, 'run', said.text.slice(0, 300));
+  await finishedRun(said.body.runId);
+  const tcId = said.body.tests[0].id;
+
+  const summary = await api('GET', `/api/exports/summary?projectId=${pid}&runId=${said.body.runId}`);
+  assert.deepEqual(summary.body.ids, [tcId]);
+
+  const col = await fetch(`${BASE}/api/postman/collection?projectId=${pid}&runId=${said.body.runId}`);
+  assert.equal(col.status, 200);
+  assert.match(col.headers.get('content-disposition'), /attachment; filename=".+\.postman_collection\.json"/);
+  const colBody = await col.json();
+  const items = colBody.item.flatMap((f) => f.item);
+  assert.equal(items.length, 1);
+  assert.ok(items[0].name.startsWith(tcId));
+  assert.match(items[0].request.url.raw, /\{\{baseUrl\}\}\/services\/data\/v62\.0\/limits/);
+
+  const spec = await fetch(`${BASE}/api/playwright/script?projectId=${pid}&runId=${said.body.runId}`);
+  assert.equal(spec.status, 200);
+  assert.match(spec.headers.get('content-disposition'), /attachment; filename=".+\.api\.spec\.js"/);
+  const text = await spec.text();
+  assert.match(text, /require\('@playwright\/test'\)/);
+  assert.ok(text.includes(`"id": "${tcId}"`));
+  assert.match(text, /\{\{baseUrl\}\}\/services\/data\/v62\.0\/limits/);
+  assert.doesNotThrow(() => new vm.Script(text, { filename: 'export.spec.js' }), 'the downloaded script is valid JavaScript');
+
+  const wrongRun = await api('GET', `/api/playwright/script?projectId=${pid}&runId=EX-NOPE`);
+  assert.equal(wrongRun.status, 404);
+  await api('DELETE', `/api/projects/${pid}`);
+});
+
+test('"test this" saves one functional test per written endpoint and runs it without a proposal', async () => {
+  const created = await api('POST', '/api/projects', { name: 'Test-this demo', environment: 'QA', mode: 'demo', apiVersion: '62.0' });
+  assert.equal(created.status, 200, created.text.slice(0, 300));
+  const pid = created.body.id;
+  const say = (body) => api('POST', '/api/agent/command', { action: 'test-this', projectId: pid, ...body });
+  const proposalsBefore = (await api('GET', `/api/proposals?projectId=${pid}`)).body;
+
+  const empty = await say({ text: 'test the limits api' });
+  assert.equal(empty.status, 200, empty.text.slice(0, 300));
+  assert.equal(empty.body.kind, 'missing');
+  assert.match(empty.body.message, /no stored endpoints yet/);
+  assert.equal(empty.body.runId, undefined);
+
+  const written = await say({ text: 'GET /services/data/v62.0/limits' });
+  assert.equal(written.status, 200, written.text.slice(0, 300));
+  assert.equal(written.body.kind, 'run');
+  assert.equal(written.body.created, 1);
+  assert.equal(written.body.tests.length, 1);
+  const run = await finishedRun(written.body.runId);
+  assert.equal(run.total, 1);
+  assert.equal(run.passed, 1, JSON.stringify(run));
+  const tc = (await api('GET', `/api/testcases/${written.body.tests[0].id}`)).body;
+  assert.equal(tc.label, 'ASSUMED');
+  assert.equal(tc.testType, 'Functional');
+  assert.ok(tc.tags.includes('simple-test'));
+
+  const sentence = await say({ text: 'please test the limits api' });
+  assert.equal(sentence.body.kind, 'run', sentence.text.slice(0, 300));
+  assert.equal(sentence.body.created, 0);
+  assert.equal(sentence.body.tests[0].id, tc.id);
+  await finishedRun(sentence.body.runId);
+
+  const unknown = await say({ text: 'test the loyalty points balance' });
+  assert.equal(unknown.body.kind, 'missing');
+  assert.match(unknown.body.message, /No stored endpoint matches “loyalty point balance”/);
+
+  const file = await say({
+    file: { name: 'integration-notes.md', content: '# Accounts\nThe portal reads accounts.\n\nDescribe account: GET /services/data/v62.0/sobjects/Account/describe returns 200\n' },
+  });
+  assert.equal(file.body.kind, 'run', file.text.slice(0, 300));
+  assert.equal(file.body.created, 1);
+  assert.equal(file.body.source.kind, 'text');
+  await finishedRun(file.body.runId);
+  const docs = (await api('GET', `/api/projects/${pid}/context-docs`)).body.items;
+  assert.ok(docs.some((d) => d.name === 'integration-notes.md'));
+  const noCalls = await say({ file: { name: 'prose.txt', content: 'Guests should be able to get an account and post an update.' } });
+  assert.equal(noCalls.body.kind, 'missing');
+  assert.match(noCalls.body.message, /no endpoint written as METHOD \/path/);
+
+  const story = await api('POST', `/api/stories?projectId=${pid}`, {
+    key: 'TT-7', summary: 'Portal reads contacts', description: 'The portal calls GET /services/data/v62.0/sobjects/Contact/describe on load.', acceptanceCriteria: 'Contacts load.',
+  });
+  assert.equal(story.status, 200, story.text.slice(0, 300));
+  const ticket = await say({ text: 'Test TT-7' });
+  assert.equal(ticket.body.kind, 'run', ticket.text.slice(0, 300));
+  assert.equal(ticket.body.source.storyKey, 'TT-7');
+  assert.equal(ticket.body.tests.length, 1);
+  assert.match(ticket.body.tests[0].endpoint, /Contact\/describe$/);
+  await finishedRun(ticket.body.runId);
+  const linked = (await api('GET', `/api/testcases/${ticket.body.tests[0].id}`)).body;
+  assert.equal(linked.storyKey, 'TT-7');
+  assert.ok(linked.tags.includes('source:jira'));
+
+  const proposalsAfter = (await api('GET', `/api/proposals?projectId=${pid}`)).body;
+  assert.deepEqual(proposalsAfter, proposalsBefore);
+  const all = (await api('GET', `/api/testcases?projectId=${pid}&pageSize=50`)).body;
+  assert.equal(all.total, 3);
+});
+
+test('"test this" keeps production read-only until writes are confirmed', async () => {
+  const items = (await api('GET', '/api/projects')).body;
+  const prod = (items.items || items).find((p) => p.environment === 'Production');
+  const write = await api('POST', '/api/agent/command', { action: 'test-this', projectId: prod.id, text: 'POST /services/data/v62.0/sobjects/Account' });
+  assert.equal(write.status, 409, write.text.slice(0, 300));
+  assert.equal(write.body.requires, 'confirmProductionWrites');
+  assert.match(write.body.code, /^PRODUCTION_/);
+});
+
 test('meta exposes CLI contract and generator flags', async () => {
   const m = await api('GET', '/api/meta');
   assert.equal(m.status, 200);

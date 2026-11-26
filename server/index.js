@@ -31,6 +31,8 @@ async function main() {
   if (retagged.length) {
     console.log(`[org] Tagged ${retagged.length} project${retagged.length === 1 ? '' : 's'} as Experience Cloud B2B/B2C or SFCC B2B/B2C (separate orgs).`);
   }
+  const scrubbed = require('./engine/env-apply').scrubProjectVariables();
+  if (scrubbed) console.log(`[env] Moved private environment values out of ${scrubbed} project${scrubbed === 1 ? '' : 's'}; they stay in the stored environment file.`);
   const server = http.createServer((req, res) => { handle(req, res); });
   server.requestTimeout = 120000;
   server.listen(config.port, config.host, () => {

@@ -7,6 +7,38 @@ function shape(row) {
   return { ...row, values: row.envValues || row.values || [] };
 }
 
+const PRIVATE_KEY = /token|secret|pass(word|wd)?|pwd|(^|[_-])pw$|key|authorization|refresh|client[_-]?id|apikey|credential|verifier|cookie|session|jwt/i;
+
+/** Keys (and values) that stay out of downloads and screens: credentials, tokens, logins and e-mail addresses. */
+function isPrivate(key, value) {
+  if (PRIVATE_KEY.test(String(key || ''))) return true;
+  const v = String(value == null ? '' : value);
+  return /^[^@\s{}]+@[^@\s{}]+\.[^@\s{}]+$/.test(v) || /^ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./.test(v);
+}
+
+/**
+ * Environment as the Connections screen shows it: every key with Set / Empty,
+ * plain settings with their value, private values withheld.
+ */
+function checklist(row) {
+  const env = shape(row);
+  if (!env) return env;
+  return {
+    id: env.id,
+    name: env.name,
+    isActive: Boolean(env.isActive),
+    updatedAt: env.updatedAt,
+    values: normalizeValues(env.values).map((v) => {
+      const trimmed = v.value.trim();
+      const hidden = v.secret || isPrivate(v.key, v.value);
+      const set = Boolean(trimmed) && !/^\{\{[^}]+\}\}$/.test(trimmed);
+      // A sentence where a credential belongs ("The private client secret…") is a Postman description, not a value.
+      const placeholder = set && /secret|client[_-]?id|pass(word)?$|(^|[_-])pw$/i.test(v.key) && /\s/.test(trimmed);
+      return { key: v.key, enabled: v.enabled, hidden, set, placeholder, value: hidden ? '' : v.value };
+    }),
+  };
+}
+
 function normalizeValues(values) {
   const rows = Array.isArray(values) ? values : Object.entries(values || {}).map(([key, value]) => ({ key, value, enabled: true, secret: false }));
   return rows.map((v) => ({
@@ -59,11 +91,20 @@ function create(projectId, body) {
 function update(id, patch) {
   const row = repo.get('http_environments', id);
   if (!row) return null;
-  const next = {
-    name: patch.name !== undefined ? patch.name : row.name,
-    envValues: patch.values !== undefined || patch.envValues !== undefined ? normalizeValues(patch.values || patch.envValues) : row.envValues,
-    updatedAt: now(),
-  };
+  let envValues = row.envValues;
+  if (patch.values !== undefined || patch.envValues !== undefined) {
+    // A row sent with `keep: true` leaves the stored value as it is (the editor never receives hidden values).
+    const stored = new Map(normalizeValues(row.envValues).map((v) => [v.key, v]));
+    const incoming = patch.values || patch.envValues;
+    const rows = Array.isArray(incoming) ? incoming.map((v) => {
+      if (!v || !v.keep) return v;
+      const old = stored.get(String(v.origKey || v.key || '').trim());
+      return old ? { ...v, value: old.value, secret: v.secret === undefined ? old.secret : v.secret } : v;
+    }) : incoming;
+    envValues = normalizeValues(rows);
+  }
+  const name = patch.name !== undefined && String(patch.name).trim() ? String(patch.name).trim() : row.name;
+  const next = { name, envValues, updatedAt: now() };
   repo.update('http_environments', id, next);
   if (patch.isActive) setActive(row.projectId, id);
   return shape(repo.get('http_environments', id));
@@ -86,13 +127,17 @@ function remove(id) {
   return { deleted: true };
 }
 
-function fromPostman(projectId, env) {
+/**
+ * Store a Postman environment. `targetId` overwrites that stored environment (name and values);
+ * without it the environment with the same name is replaced, or a new one is created.
+ */
+function fromPostman(projectId, env, { targetId } = {}) {
   let doc = env;
   if (typeof doc === 'string') doc = JSON.parse(doc);
   if (doc && doc.environment) doc = doc.environment;
   const values = (doc.values || doc.variable || []).map((v) => {
     const key = v.key || v.name;
-    const secret = v.type === 'secret' || /token|secret|password|key|authorization|refresh|clientid|client_id|apikey|api[_-]?key/i.test(String(key || ''));
+    const secret = v.type === 'secret' || PRIVATE_KEY.test(String(key || ''));
     return {
       key,
       value: v.value === undefined || v.value === null ? '' : String(v.value),
@@ -101,6 +146,12 @@ function fromPostman(projectId, env) {
     };
   });
   const name = doc.name || 'Imported';
+  const target = targetId ? repo.get('http_environments', targetId) : null;
+  if (target && target.projectId === projectId) {
+    // Overwriting one environment with a file named like another: keep the stored name so two files never share a name.
+    const clash = list(projectId).some((e) => e.id !== target.id && String(e.name).toLowerCase() === String(name).toLowerCase());
+    return update(target.id, { name: clash ? target.name : name, values, isActive: true });
+  }
   const existing = list(projectId).find((e) => String(e.name).toLowerCase() === String(name).toLowerCase());
   if (existing) return update(existing.id, { name, values, isActive: true });
   return create(projectId, { name, values, isActive: true });
@@ -110,7 +161,10 @@ function toPostman(env, project) {
   return {
     id: env.id,
     name: env.name || (project ? `${project.name} — ${project.environment}` : 'Environment'),
-    values: normalizeValues(shape(env).values).map((v) => ({ key: v.key, value: v.secret ? '' : v.value, type: v.secret ? 'secret' : 'default', enabled: v.enabled })),
+    values: normalizeValues(shape(env).values).map((v) => {
+      const hide = v.secret || isPrivate(v.key, v.value);
+      return { key: v.key, value: hide ? '' : v.value, type: hide ? 'secret' : 'default', enabled: v.enabled };
+    }),
     _postman_variable_scope: 'environment',
   };
 }
@@ -132,6 +186,6 @@ function mergeVars({ project, environment, collection, local }) {
 }
 
 module.exports = {
-  normalizeValues, valuesToMap, list, active, setActive, create, update, duplicate, remove,
+  normalizeValues, valuesToMap, isPrivate, checklist, list, active, setActive, create, update, duplicate, remove,
   fromPostman, toPostman, collectionVars, mergeVars,
 };

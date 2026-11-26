@@ -39,7 +39,8 @@ function withDependencies(p, tests) {
   while (changed) {
     changed = false;
     for (const t of [...selected.values()]) {
-      const text = JSON.stringify([t.endpoint, t.body, t.bodyRaw, t.query, t.headers, t.assertions]);
+      const x = t.extra || {};
+      const text = JSON.stringify([t.endpoint, t.body, t.bodyRaw, t.query, t.headers, t.assertions, x.auth, x.urlencoded, x.formData]);
       for (const m of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)) {
         const prod = producers[m[1]];
         if (prod && !selected.has(prod.id) && prod.seq < t.seq) { selected.set(prod.id, prod); changed = true; }
@@ -158,7 +159,7 @@ route('GET', '/api/runs/:id/results', (ctx) => {
   inFilter(where, params, 'testType', ctx.query.testType, 'tt');
   likeFilter(where, params, ['title', 'endpoint', 'testCaseId'], ctx.query.q);
   const page = paginate('run_results', ctx, { where, params, columns: 'id, runId, testCaseId, seq, title, method, endpoint, apiType, testType, priority, storyKey, status, statusCode, responseMs, sizeBytes, defectKey, correlationId, analysis, error, sfValidation', sortable: ['seq', 'status', 'responseMs', 'priority'], defaultSort: 'seq', defaultDir: 'ASC' });
-  page.items = page.items.map((x) => ({ ...x, reason: x.status !== 'passed' ? (x.analysis && x.analysis.rootCause) || (x.error && x.error.title) || null : null, sfValidation: x.sfValidation ? x.sfValidation.status : null, analysis: x.analysis ? { category: x.analysis.category, classification: x.analysis.classification, defectCandidate: x.analysis.defectCandidate } : null, error: undefined }));
+  page.items = page.items.map((x) => ({ ...x, reason: x.status !== 'passed' ? (x.analysis && x.analysis.rootCause) || (x.error && x.error.title) || null : null, fix: x.status !== 'passed' ? { action: (x.error && x.error.action) || (x.analysis && x.analysis.action) || null, href: (x.error && x.error.href) || (x.analysis && x.analysis.href) || null, label: (x.error && x.error.actionLabel) || (x.analysis && x.analysis.actionLabel) || null } : null, sfValidation: x.sfValidation ? x.sfValidation.status : null, analysis: x.analysis ? { category: x.analysis.category, classification: x.analysis.classification, defectCandidate: x.analysis.defectCandidate } : null, error: undefined }));
   return page;
 });
 
