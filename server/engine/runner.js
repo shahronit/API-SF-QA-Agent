@@ -24,6 +24,10 @@ const { inferHttpOriginForProject, persistHttpOrigin } = require('./collection-i
 const bodyEncode = require('./body-encode');
 const { injectOAuthTokenBody } = require('./oauth-inject');
 const { applyCaseAuth } = require('./auth-apply');
+const sandbox = require('./script-sandbox');
+const { extractsFromScript } = require('./collection-import');
+const cookies = require('./cookie-jar');
+const transport = require('../lib/http-transport');
 
 const active = new Map(); // runId -> { emitter, stopRequested, done }
 const MAX_BODY = 200 * 1024;
@@ -100,9 +104,10 @@ async function execute(run, project, testCases, state) {
   const activeEnv = envs.active(project.id);
   const colUid = ((project.integrationConfig || {}).postman || {}).collectionId || project.postmanCollection;
   const storedCol = colUid ? repo.one('collections', 'projectId = $p AND uid = $u', { p: project.id, u: colUid }) : null;
+  const collectionVars = storedCol ? envs.collectionVars(storedCol) : {};
   const userVars = seedFromProject(project, {
     environmentVars: envs.valuesToMap(activeEnv && (activeEnv.values || activeEnv.envValues)),
-    collectionVars: storedCol ? envs.collectionVars(storedCol) : {},
+    collectionVars,
   });
   const looksLikeSfId = (v) => /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(String(v || ''));
   if (userVars.siteId && !looksLikeSfId(userVars.siteId)) {
@@ -153,7 +158,7 @@ async function execute(run, project, testCases, state) {
     } else {
       emit({ type: 'notice', level: 'info', message: 'Executing via Playwright MCP (API request tools).' });
       repo.update('runs', run.id, { options: { ...(run.options || {}), executor: 'playwright-mcp' } });
-      await executeOnPlatform(run, project, testCases, state, { emit, counts, timings, created, sf, vars, varSource, contractCache, transport: pw });
+      await executeOnPlatform(run, project, testCases, state, { emit, counts, timings, created, sf, vars, varSource, contractCache, collectionVars, transport: pw });
       await finishRun(run, project, testCases, state, { emit, counts, timings, created, sf });
       return;
     }
@@ -220,11 +225,11 @@ async function execute(run, project, testCases, state) {
     emit({ type: 'notice', level: 'warning', message: http.unavailableExplanation().title });
   }
 
-  await executeOnPlatform(run, project, testCases, state, { emit, counts, timings, created, sf, vars, varSource, contractCache });
+  await executeOnPlatform(run, project, testCases, state, { emit, counts, timings, created, sf, vars, varSource, contractCache, collectionVars });
   await finishRun(run, project, testCases, state, { emit, counts, timings, created, sf });
 }
 
-async function executeOnPlatform(run, project, testCases, state, { emit, counts, timings, created, vars, varSource, contractCache, transport } = {}) {
+async function executeOnPlatform(run, project, testCases, state, { emit, counts, timings, created, vars, varSource, contractCache, collectionVars, transport } = {}) {
   const localVars = vars || {};
   const localSource = varSource || {};
   const localContracts = contractCache || {};
@@ -245,7 +250,7 @@ async function executeOnPlatform(run, project, testCases, state, { emit, counts,
     emit({ type: 'test-start', index: i, testCaseId: tc.id, title: tc.title });
     const inner = connectorFor(project, tc);
     const conn = transport && typeof transport.wrap === 'function' ? transport.wrap(inner) : inner;
-    const r = await executeOne({ tc, base, sf: conn, project, vars: localVars, varSource: localSource, run, created, contractCache: localContracts });
+    const r = await executeOne({ tc, base, sf: conn, project, vars: localVars, varSource: localSource, run, created, contractCache: localContracts, collectionVars: collectionVars || {} });
     if (r.responseMs) timings.push(r.responseMs);
     counts[r.status === 'passed' ? 'passed' : r.status === 'failed' ? 'failed' : r.status === 'blocked' ? 'blocked' : 'skipped']++;
     if (r.error && r.error.category && ['environment', 'configuration', 'authentication'].includes(r.error.category)) counts.apiErrors++;
@@ -394,7 +399,127 @@ function blockedResult(base, explanation) {
   return { ...base, status: 'blocked', error: explanation, assertions: [] };
 }
 
+/** Token names Postman SLAS / app-token scripts write for later SCAPI calls. */
+function capturedShopperToken(vars) {
+  for (const key of ['access_token', 'slas_access_token', 'accessToken', 'bearerToken', 'token']) {
+    const v = vars && vars[key];
+    if (v !== undefined && v !== null && String(v).trim() && !/^\{\{/.test(String(v)) && !/^[•\u2022*]{4,}$/.test(String(v).trim())) {
+      return String(v).trim();
+    }
+  }
+  return '';
+}
+
+function extractsFor(tc) {
+  if (Array.isArray(tc.extract) && tc.extract.length) return tc.extract;
+  const fromScript = extractsFromScript((((tc.extra || {}).tests) || '') + '\n' + (((tc.extra || {}).preRequest) || ''));
+  return fromScript;
+}
+
+function applyCapturedVars(target, source, varSource, producer) {
+  for (const [k, v] of Object.entries(source || {})) {
+    if (v === undefined || v === null) continue;
+    target[k] = v;
+    if (varSource && producer) varSource[k] = producer;
+  }
+}
+
 const STRUCTURED_BODY = /^(formdata|form-data|multipart|urlencoded|x-www-form-urlencoded|graphql)$/i;
+
+function cookieUrl(project, path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  const origin = restApiOrigin(project.instanceUrl) || project.instanceUrl || '';
+  return `${String(origin).replace(/\/$/, '')}${path}`;
+}
+
+function rememberCookies(project, url, headers) {
+  const sc = [];
+  for (const [k, v] of Object.entries(headers || {})) if (/^set-cookie$/i.test(k)) sc.push(v);
+  if (sc.length) cookies.storeFromResponse(project.id, url, sc.flatMap((x) => String(x).split(/,(?=[^ ;]+=)/)));
+}
+
+/**
+ * Send one call the way Try an API does: cookie jar on the way out and back,
+ * and the generic HTTP client (redirects + cookies) for a full URL that already
+ * carries its own Authorization. Org-relative calls still use the connector so
+ * the Salesforce or Commerce session is applied.
+ */
+async function sendWithSession({ project, sf, method, path, headers, query, body, bodyRaw, auth, apiType, timeoutMs }) {
+  const headerCopy = { ...(headers || {}) };
+  const abs = /^https?:\/\//i.test(String(path || ''));
+  const hasAuth = Object.keys(headerCopy).some((h) => /^authorization$/i.test(h) && String(headerCopy[h] || '').trim());
+  const generic = abs && (auth === 'none' || hasAuth || isHttpRequest({ apiType, path }));
+  if (generic) {
+    const u = new URL(path);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== '') u.searchParams.set(k, String(v));
+    let raw = bodyRaw;
+    if ((raw === undefined || raw === null || raw === '') && body !== undefined && body !== null && !['GET', 'HEAD'].includes(String(method || 'GET').toUpperCase())) {
+      raw = typeof body === 'string' ? body : JSON.stringify(body);
+      if (!Object.keys(headerCopy).some((h) => /^content-type$/i.test(h))) headerCopy['Content-Type'] = 'application/json';
+    }
+    return transport.request({
+      method, url: u.toString(), headers: headerCopy, body: raw,
+      timeoutMs: timeoutMs || 30000,
+      settings: transport.httpSettings(project),
+      cookieJar: cookies.jarFor(project.id),
+      followRedirects: true,
+    });
+  }
+  const cookie = cookies.cookieHeader(project.id, cookieUrl(project, path));
+  if (cookie && !Object.keys(headerCopy).some((h) => /^cookie$/i.test(h))) headerCopy.Cookie = cookie;
+  const res = await sf.request({
+    method, path, headers: headerCopy, query, body, bodyRaw,
+    auth, apiType: apiType === 'SOAP' ? 'SOAP' : apiType, timeoutMs,
+  });
+  if (res && res.headers) rememberCookies(project, res.url || cookieUrl(project, path), res.headers);
+  return res;
+}
+
+function persistEnvChanges(project, before, after) {
+  const env = envs.active(project.id);
+  if (!env) return;
+  const changed = [];
+  for (const [k, v] of Object.entries(after || {})) {
+    if (v === undefined || v === null || before[k] === v) continue;
+    const text = String(v);
+    if (!text.trim() || /^[•\u2022*]{4,}$/.test(text.trim())) continue;
+    changed.push([k, text]);
+  }
+  if (!changed.length) return;
+  const values = (env.values || env.envValues || []).map((row) => ({ ...row }));
+  for (const [k, v] of changed) {
+    const row = values.find((r) => r.key === k);
+    if (row) row.value = v;
+    else values.push({ key: k, value: v, enabled: true, secret: /token|secret|password|authorization/i.test(k) });
+  }
+  try { envs.update(env.id, { values }); } catch { /* environment write is best-effort */ }
+}
+
+async function runCaseScript(code, { eventName, localVars, collectionVars, request, response, project, sf, tc, logs }) {
+  const beforeEnv = { ...localVars };
+  const result = await sandbox.runScript(code, {
+    eventName,
+    environment: { ...localVars },
+    variables: { ...localVars },
+    collection: { ...(collectionVars || {}) },
+    request,
+    response,
+    logs,
+    sendRequest: (spec) => sendWithSession({
+      project, sf,
+      method: (spec && spec.method) || 'GET',
+      path: (spec && (spec.url || spec.path)) || '',
+      headers: (spec && (spec.header || spec.headers)) || {},
+      query: (spec && spec.query) || {},
+      body: spec && spec.body,
+      auth: 'none',
+      apiType: 'HTTP',
+      timeoutMs: tc.timeoutMs,
+    }),
+  });
+  persistEnvChanges(project, beforeEnv, result.environment);
+  return result;
+}
 
 /** Encode an imported test body (form-data / urlencoded / GraphQL) or interpolate JSON/raw. */
 function encodeTestCaseBody(tc, vars, missing) {
@@ -421,7 +546,7 @@ function encodeTestCaseBody(tc, vars, missing) {
   };
 }
 
-async function executeOne({ tc, base, sf, project, vars, varSource, run, created, contractCache }) {
+async function executeOne({ tc, base, sf, project, vars, varSource, run, created, contractCache, collectionVars }) {
   // 1. Draft / recommended tests are not executable.
   if (tc.status === 'draft') {
     return blockedResult(base, { title: 'Test is a draft (RECOMMENDED) and needs configuration before it can run.', cause: tc.description || 'Missing configuration.', action: 'Complete the configuration described on the test case and set its status to Ready.', category: 'configuration', evidence: [] });
@@ -432,10 +557,27 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
 
   // 3. Interpolate (fill org/collection aliases like organization_id, then retry once)
   const httpTest = isHttpRequest(tc);
+  const commerceTest = isCommerceRequest(tc);
   const localVars = {
     ...vars,
     baseUrl: httpTest ? (vars.httpBaseUrl || vars.baseUrl) : (vars.instanceUrl || vars.baseUrl),
   };
+  // Same as Try an API: run the imported pre-request script so it can set tokens / ids before the call.
+  const logs = [];
+  if ((tc.extra || {}).preRequest) {
+    try {
+      const pre = await runCaseScript(tc.extra.preRequest, {
+        eventName: 'prerequest', localVars, collectionVars, project, sf, tc, logs,
+        request: { method: tc.method, url: tc.endpoint, headers: tc.headers || {}, body: tc.body },
+      });
+      applyCapturedVars(localVars, pre.environment, varSource, `${tc.id} pre-request`);
+      applyCapturedVars(localVars, pre.variables, varSource, `${tc.id} pre-request`);
+      applyCapturedVars(vars, pre.environment);
+      applyCapturedVars(vars, pre.variables);
+    } catch (e) {
+      logs.push({ level: 'error', source: 'prerequest', message: e.message });
+    }
+  }
   const interpolateRound = () => {
     const missing = new Set();
     const encoded = encodeTestCaseBody(tc, localVars, missing);
@@ -501,7 +643,7 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
   if (caseAuth.blocked) {
     return blockedResult(base, { ...caseAuth.blocked, href: `/projects/${project.id}?tab=connection` });
   }
-  const requestAuth = caseAuth.auth || tc.auth;
+  let requestAuth = caseAuth.auth || tc.auth;
   if (typeof bodyRaw === 'string') {
     bodyRaw = injectOAuthTokenBody(project, { method: tc.method, path: endpoint, bodyRaw });
   } else if (typeof body === 'string') {
@@ -521,14 +663,22 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
       headers.Authorization = `Bearer ${tok}`;
     }
   }
+  // Shopper / custom SCAPI calls need the guest (or private-client) token from Get Access Token —
+  // the same Bearer {{access_token}} Try an API sends after the Postman test script runs.
+  const shopperTok = capturedShopperToken(localVars);
+  const hasAuthHeader = Object.keys(headers || {}).some((h) => /^authorization$/i.test(h) && String(headers[h] || '').trim());
+  if (commerceTest && shopperTok && (requestAuth === 'default' || !hasAuthHeader)) {
+    if (!hasAuthHeader) headers.Authorization = `Bearer ${shopperTok}`;
+    requestAuth = 'none';
+  }
   if (!sf.available && !httpTest && !/^https?:\/\//i.test(endpoint)) return blockedResult(base, { ...sf.unavailableExplanation(), category: 'configuration' });
 
-  // 4. Execute
+  // 4. Execute — same cookie jar and absolute-URL client as Try an API.
   let res;
   const reqRecord = { method: tc.method, url: endpoint, apiType: tc.apiType, auth: requestAuth, headers: maskHeaders(headers), query, body: maskDeep(body !== undefined ? body : bodyRaw) };
   try {
-    const reqArgs = { method: tc.method, path: endpoint, headers, query, body, bodyRaw, auth: requestAuth, apiType: tc.apiType === 'SOAP' ? 'SOAP' : tc.apiType, timeoutMs: tc.timeoutMs };
-    res = await sf.request(reqArgs);
+    const reqArgs = { project, sf, method: tc.method, path: endpoint, headers, query, body, bodyRaw, auth: requestAuth, apiType: tc.apiType, timeoutMs: tc.timeoutMs };
+    res = await sendWithSession(reqArgs);
     // Asynchronous Salesforce work (Bulk 2.0 jobs …): tests tagged `poll` re-issue the request until
     // their assertions pass (up to 15 × 2 s). Live orgs only — the demo simulator answers immediately.
     if ((tc.tags || []).includes('poll') && project.mode !== 'demo') {
@@ -536,7 +686,7 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
         const interim = evaluate(interpolate(tc.assertions || [], reqVars, new Set()), res);
         if (!interim.some((a) => a.result === 'FAIL')) break;
         await new Promise((r) => setTimeout(r, 2000));
-        res = await sf.request(reqArgs);
+        res = await sendWithSession(reqArgs);
       }
     }
   } catch (e) {
@@ -548,19 +698,50 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
   }
   reqRecord.url = res.url;
   reqRecord.headers = maskHeaders(res.requestHeaders || headers);
-  const response = { status: res.status, headers: maskHeaders(res.headers), body: maskDeep(truncateBody(res.body, res.text)), timeMs: res.timeMs, sizeBytes: res.sizeBytes };
+  logs.push({ level: res.status >= 400 ? 'warn' : 'info', source: 'http', message: `${tc.method} ${res.url || endpoint} → ${res.status} in ${res.timeMs} ms` });
+  const matchedCookies = maskDeep(cookies.matching(project.id, res.url || cookieUrl(project, endpoint)).map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path })));
+  const response = { status: res.status, headers: maskHeaders(res.headers), body: maskDeep(truncateBody(res.body, res.text)), timeMs: res.timeMs, sizeBytes: res.sizeBytes, cookies: matchedCookies, console: logs };
 
   // 5. Assertions (expected values may reference variables)
   const assertions = interpolate(tc.assertions || [], reqVars, new Set());
-  const assertionResults = evaluate(assertions, res);
+  let assertionResults = evaluate(assertions, res);
 
-  // 6. Extract variables for downstream tests
-  for (const ex of tc.extract || []) {
+  // 6. Extract variables for downstream tests (imported extract paths + Postman test scripts, as in Try an API)
+  for (const ex of extractsFor(tc)) {
     try {
       const { getPath } = require('../lib/template');
       const v = getPath(res.body, ex.path);
-      if (v !== undefined && v !== null) { vars[ex.var] = v; varSource[ex.var] = `${tc.id} ${tc.title}`; }
+      if (v !== undefined && v !== null) { vars[ex.var] = v; localVars[ex.var] = v; varSource[ex.var] = `${tc.id} ${tc.title}`; }
     } catch { /* ignore bad path */ }
+  }
+  if ((tc.extra || {}).tests) {
+    try {
+      const after = await runCaseScript(tc.extra.tests, {
+        eventName: 'test', localVars, collectionVars, project, sf, tc, logs,
+        request: { method: tc.method, url: res.url || endpoint, headers, body: body !== undefined ? body : bodyRaw },
+        response: res,
+      });
+      const producer = `${tc.id} ${tc.title}`;
+      applyCapturedVars(vars, after.environment, varSource, producer);
+      applyCapturedVars(vars, after.variables, varSource, producer);
+      applyCapturedVars(localVars, after.environment);
+      applyCapturedVars(localVars, after.variables);
+      // Surface script assertion failures alongside platform checks when the HTTP status already passed.
+      for (const t of sandbox.testsAsAssertions(after.tests)) {
+        if (t.result === 'FAIL') assertionResults.push(t);
+      }
+    } catch { /* capture is best-effort; path extracts above still apply */ }
+  }
+  // OAuth token responses always expose access_token for the next SCAPI call, even without a script.
+  if (res.status < 300 && res.body && typeof res.body === 'object') {
+    const token = res.body.access_token || res.body.accessToken;
+    if (token && /\/oauth2\/token/i.test(String(endpoint))) {
+      if (!vars.access_token) { vars.access_token = token; varSource.access_token = `${tc.id} ${tc.title}`; }
+      if (!vars.accessToken) vars.accessToken = token;
+      if (!vars.slas_access_token) vars.slas_access_token = token;
+    }
+    const appTok = res.body.data && (res.body.data.app_token || res.body.data.appToken);
+    if (appTok && !vars.app_token) { vars.app_token = appTok; varSource.app_token = `${tc.id} ${tc.title}`; }
   }
   // 7. Track created records for cleanup
   if (tc.cleanup && res.status < 300) {

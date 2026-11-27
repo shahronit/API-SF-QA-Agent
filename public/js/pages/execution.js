@@ -146,11 +146,31 @@
           { key: 'sfValidation', label: 'SF data', render: (r) => (r.sfValidation ? badge(r.sfValidation) : h`<span class="faint">–</span>`) },
           { key: 'responseMs', label: 'Time', cls: 'num', render: (r) => fmt.ms(r.responseMs) },
           { key: 'defectKey', label: 'Defect', render: (r) => (r.defectKey ? h`<a href="/defects?q=${r.defectKey}" data-link>${r.defectKey}</a>` : r.status === 'failed' ? h`<button class="btn xs" data-defect="${r.id}">${ic('bug')} Preview</button>` : '') },
-        ] })}</div>`);
+        ] })}</div><div class="card mt" data-exchange></div>`);
+      const focus = rows.find((r) => r.status === 'failed' && r.id) || rows.find((r) => r.id);
+      if (focus && focus.id && focus.status !== 'running' && focus.status !== 'pending') showExchange(focus.id);
+      else { const host = pane.querySelector('[data-exchange]'); if (host) host.remove(); }
+    }
+    async function showExchange(id) {
+      const host = pane.querySelector('[data-exchange]');
+      if (!host || host.dataset.for === id) return;
+      host.dataset.for = id;
+      host.innerHTML = String(loading(4));
+      try {
+        const row = await api.get(`/api/results/${encodeURIComponent(id)}`);
+        const still = pane.querySelector('[data-exchange]');
+        if (!still || still.dataset.for !== id) return;
+        const view = C.exchangeView(row);
+        still.innerHTML = String(h`<div class="card-head"><h2>Response</h2><div class="row" style="gap:14px">${method(row.method)}<span class="small">${row.title}</span>${row.response && row.response.status !== undefined ? C.statusCode(row.response.status) : ''}</div></div><div class="card-body">${view.html}</div>`);
+        view.bind(still);
+      } catch (e) {
+        const still = pane.querySelector('[data-exchange]');
+        if (still) still.innerHTML = String(h`<div class="card-body">${errorBox(e)}</div>`);
+      }
     }
     on(pane, 'input', '[data-rq]', QA.ui.debounce((e) => { state.q = e.target.value; const pos = e.target.selectionStart; drawResults(); const i = pane.querySelector('[data-rq]'); i.focus(); i.setSelectionRange(pos, pos); }, 250));
     on(pane, 'click', '[data-chip=rstatus]', (e, el) => { const s = new Set(state.status.split(',').filter(Boolean)); s.has(el.dataset.value) ? s.delete(el.dataset.value) : s.add(el.dataset.value); state.status = [...s].join(','); QA.router.setQuery({ status: state.status }); drawResults(); });
-    on(pane, 'click', 'tr[data-rid]', (e, el) => { if (e.target.closest('button, a')) return; C.openResult(el.dataset.rid, { onChange: refreshAll }); });
+    on(pane, 'click', 'tr[data-rid]', (e, el) => { if (e.target.closest('button, a')) return; showExchange(el.dataset.rid); C.openResult(el.dataset.rid, { onChange: refreshAll }); });
     on(pane, 'click', '[data-defect]', (e, el) => C.defectPreview(el.dataset.defect, { onCreated: refreshAll }));
 
     function compareCard(cmp) {

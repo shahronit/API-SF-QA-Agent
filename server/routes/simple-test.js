@@ -56,13 +56,36 @@ function saveDoc(p, name, content, user) {
 }
 
 /** One saved functional test per written endpoint; an endpoint that already has one is reused. */
+/** A request saved from Try an API for this method and path, so the new test sends the same call. */
+function savedRequestFor(p, ep) {
+  const method = String(ep.method || 'GET').toUpperCase();
+  const path = String(ep.path || '');
+  const rows = repo.find('saved_requests', 'projectId = $p AND method = $m', { p: p.id, m: method });
+  return rows.find((r) => String(r.path || '') === path) || null;
+}
+
+function withSavedRequest(p, ep) {
+  if (ep.headers && typeof ep.headers === 'object' && Object.keys(ep.headers).length) return ep;
+  const saved = savedRequestFor(p, ep);
+  if (!saved) return ep;
+  const query = ep.query && typeof ep.query === 'object' && Object.keys(ep.query).length ? ep.query : (saved.query || {});
+  return {
+    ...ep,
+    headers: saved.headers || {},
+    query,
+    body: ep.body || saved.body || null,
+    auth: saved.auth || ep.auth || 'default',
+    extra: saved.extra || ep.extra || null,
+  };
+}
+
 function ensureTests(p, endpoints, { storyKey, origin, sourceTag }, state) {
   let seq = get('SELECT MAX(seq) AS m FROM test_cases WHERE projectId = $p', { p: p.id }).m || 0;
   return endpoints.map((ep) => {
     const k = keyOf(ep.method, ep.path);
     let t = state.index.get(k);
     if (!t) {
-      const d = simple.draftFor(ep, { origin, sourceTag });
+      const d = simple.draftFor(withSavedRequest(p, ep), { origin, sourceTag });
       const pr = prioritise({ ...d }, { project: p });
       let id = nextId('TC', 5);
       while (repo.get('test_cases', id)) id = nextId('TC', 5);

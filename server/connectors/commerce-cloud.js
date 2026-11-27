@@ -139,13 +139,14 @@ class CommerceCloudConnector {
     const auth = r.auth || 'default';
     const headers = { Accept: 'application/json', ...(r.headers || {}) };
     const isTokenCall = /\/oauth2\/(token|revoke)(?:\?|$)/i.test(String(r.path || '')) || /\/dw\/oauth2\/access_token/i.test(String(r.path || ''));
-    if ((auth === 'default' || auth === 'lowpriv') && !isTokenCall) {
+    const hasAuthorization = Object.keys(headers).some((h) => /^authorization$/i.test(h) && String(headers[h] || '').trim());
+    if ((auth === 'default' || auth === 'lowpriv') && !isTokenCall && !hasAuthorization) {
       const t = await this.token();
       headers.Authorization = `Bearer ${t.accessToken}`;
     } else if (auth === 'invalid') {
       headers.Authorization = 'Bearer INVALID.SFCC.TOKEN';
     }
-    // auth === 'none' keeps Authorization set by the imported request (SLAS Basic).
+    // auth === 'none' (or an Authorization already set from Bearer {{access_token}}) keeps the imported / captured token.
     const origin = this.originFor(r.path);
     const target = /^https?:\/\//.test(r.path) ? new URL(r.path) : new URL(origin + (r.path.startsWith('/') ? r.path : '/' + r.path));
     for (const [k, v] of Object.entries(r.query || {})) if (v !== undefined && v !== '') target.searchParams.set(k, v);

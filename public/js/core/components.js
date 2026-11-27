@@ -129,6 +129,7 @@
 
   /** Tabs for a single exchange. Returns { html, bind(el) }. */
   function exchangeView(r, { extraTabs = [] } = {}) {
+    const req = r.request || {}; const res = r.response || {};
     const items = [
       { id: 'request', label: 'Request' },
       { id: 'response', label: 'Response' },
@@ -136,9 +137,10 @@
       { id: 'sf', label: 'Salesforce validation' },
       ...(r.contract ? [{ id: 'contract', label: 'Contract' }] : []),
       ...(r.analysis || r.error ? [{ id: 'analysis', label: 'Analysis' }] : []),
+      ...(res.cookies && res.cookies.length ? [{ id: 'cookies', label: 'Cookies' }] : []),
+      ...(res.console && res.console.length ? [{ id: 'console', label: 'Console' }] : []),
       ...extraTabs,
     ];
-    const req = r.request || {}; const res = r.response || {};
     const panes = {
       request: h`<div class="row" style="gap:8px;margin-bottom:12px">${method(req.method || r.method)}<code class="mono small" style="word-break:break-all">${req.url || r.endpoint}</code></div>
         ${req.auth && req.auth !== 'default' ? h`<p class="small"><span class="tag">auth: ${req.auth}</span></p>` : ''}
@@ -149,6 +151,8 @@
       sf: sfValidationView(r.sfValidation),
       contract: r.contract ? h`<div class="row" style="gap:8px;margin-bottom:10px">${badge(r.contract.status)}<span class="small muted">${r.contract.operation || ''}</span></div>${(r.contract.violations || []).length ? h`<ul class="list">${r.contract.violations.map((e) => h`<li class="small"><code class="mono">${e.path || '$'}</code> ${e.rule ? h`<span class="tag">${e.rule}</span>` : ''} ${e.message}</li>`)}</ul>` : h`<p class="small muted">Response matches the declared contract.</p>`}` : '',
       analysis: analysisView(r.analysis, r.error),
+      cookies: res.cookies && res.cookies.length ? kv(res.cookies.map((c) => [c.name, [c.value, c.domain, c.path].filter(Boolean).join(' · ')])) : '',
+      console: res.console && res.console.length ? h`<pre class="console-log">${res.console.map((l) => `[${l.level}] ${l.source}: ${l.message}`).join('\n')}</pre>` : '',
     };
     for (const t of extraTabs) panes[t.id] = t.html;
     const first = r.status === 'failed' && r.sfValidation && r.sfValidation.status === 'FAIL' ? 'sf' : r.status === 'failed' && (r.assertions || []).some((a) => a.result === 'FAIL') ? 'assertions' : 'response';

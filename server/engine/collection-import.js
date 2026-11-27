@@ -127,13 +127,15 @@ function extractsFromScript(code) {
   const seen = new Set();
   const src = String(code || '');
   const setRx = /pm\.(?:collectionVariables|environment|variables)\.set\(\s*['"]([A-Za-z_][\w]*)['"]\s*,\s*(.*?)\s*\);/gs;
+  const toPath = (tail) => '$.' + String(tail).replace(/\['([^']+)'\]|\["([^"]+)"\]/g, (_, a, b) => `.${a || b}`).replace(/\[(\d+)\]/g, '.$1');
   const jsonPathFromExpr = (expr) => {
     const e = String(expr || '').trim();
-    let m = e.match(/^(?:jsonData|json|body|data)\.([A-Za-z0-9_.'"[\]$]+)/);
-    if (m) return '$.' + m[1].replace(/\['([^']+)'\]|\["([^"]+)"\]/g, (_, a, b) => `.${a || b}`).replace(/\[(\d+)\]/g, '.$1');
+    // Postman scripts commonly use jsonBody / jsonData / json after pm.response.json().
+    let m = e.match(/^(?:jsonBody|jsonData|jsonResponse|responseBody|json|body|data)\.([A-Za-z0-9_.'"[\]$]+)/i);
+    if (m) return toPath(m[1]);
     m = e.match(/pm\.response\.json\(\)\.([A-Za-z0-9_.'"[\]$]+)/);
-    if (m) return '$.' + m[1].replace(/\['([^']+)'\]|\["([^"]+)"\]/g, (_, a, b) => `.${a || b}`);
-    m = e.match(/^(?:jsonData|json|body)\[['\"](\w+)['\"]\]/);
+    if (m) return toPath(m[1]);
+    m = e.match(/^(?:jsonBody|jsonData|json|body)\[['\"](\w+)['\"]\]/i);
     if (m) return '$.' + m[1];
     return null;
   };

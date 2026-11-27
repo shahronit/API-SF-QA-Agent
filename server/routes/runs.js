@@ -31,9 +31,19 @@ function selectTests(p, body) {
 
 /** Pull in upstream tests that produce variables a selected test needs. */
 function withDependencies(p, tests) {
+  const { extractsFromScript } = require('../engine/collection-import');
   const all = repo.find('test_cases', "projectId = $p AND status != 'disabled'", { p: p.id }, 'ORDER BY seq');
   const producers = {};
-  for (const t of all) for (const e of t.extract || []) if (!producers[e.var]) producers[e.var] = t;
+  const note = (name, t) => { if (name && !producers[name]) producers[name] = t; };
+  for (const t of all) {
+    for (const e of t.extract || []) note(e.var, t);
+    // Imported Postman scripts often set access_token / app_token without a stored extract row.
+    for (const e of extractsFromScript((((t.extra || {}).tests) || '') + '\n' + (((t.extra || {}).preRequest) || ''))) note(e.var, t);
+    if (/\/oauth2\/token/i.test(String(t.endpoint || ''))) {
+      note('access_token', t); note('accessToken', t); note('slas_access_token', t);
+    }
+    if (/app.?token|unified/i.test(`${t.title} ${t.endpoint}`)) note('app_token', t);
+  }
   const selected = new Map(tests.map((t) => [t.id, t]));
   let changed = true;
   while (changed) {

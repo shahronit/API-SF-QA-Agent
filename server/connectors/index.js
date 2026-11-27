@@ -70,6 +70,9 @@ function isCommerceRequest(req = {}) {
     || /shopper-(products|search|baskets|auth|orders|customers)/.test(p)
     || /\/shopper\/auth\//.test(p)
     || /\/organizations\/[^/]+\/oauth2\/token/.test(p)
+    // Custom SCAPI (e.g. /custom/dining/v1/organizations/…/availability) and other org-scoped shopper APIs.
+    || /\/custom\/[^/?#]+\/v\d+\//i.test(p)
+    || (/\/organizations\/[^/?#]+\//.test(p) && !/\/services\//i.test(p))
     || /commercecloud\.salesforce\.com/.test(p)
     || /demandware\.(net|com)/.test(p)
     || /\/dw\/oauth2\//.test(p);

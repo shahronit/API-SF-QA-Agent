@@ -242,8 +242,8 @@ function draftFor(ep, { origin = 'the request typed on the home screen', sourceT
     apiType: apiTypeFor(ep.path),
     method: ep.method,
     endpoint: ep.path,
-    auth: 'default',
-    headers: {},
+    auth: ep.auth || 'default',
+    headers: ep.headers && typeof ep.headers === 'object' && !Array.isArray(ep.headers) ? ep.headers : {},
     query: ep.query || {},
     body: ep.body || null,
     bodyRaw: null,
@@ -251,6 +251,7 @@ function draftFor(ep, { origin = 'the request typed on the home screen', sourceT
     extract: [],
     testType: 'Functional',
     tags: ['simple-test', `source:${sourceTag}`],
+    ...(ep.extra && typeof ep.extra === 'object' ? { extra: ep.extra } : {}),
   };
 }
 

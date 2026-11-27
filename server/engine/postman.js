@@ -368,7 +368,9 @@ function importCollection(collection) {
       for (const q of u.query) if (q && q.key && !q.disabled) query[q.key] = q.value;
     }
     const headerList = Array.isArray(r.header) ? r.header : [];
-    const headers = Object.fromEntries(headerList.filter((h) => h && !h.disabled && h.key && !/^authorization$/i.test(h.key)).map((h) => [h.key, h.value]));
+    // Keep Authorization when it references a variable (Bearer {{access_token}}). Literal secrets stay out.
+    const authHeader = headerList.find((h) => h && !h.disabled && h.key && /^authorization$/i.test(h.key) && /\{\{\s*[\w.]+\s*\}\}/.test(String(h.value || '')));
+    const headers = Object.fromEntries(headerList.filter((h) => h && !h.disabled && h.key && (!/^authorization$/i.test(h.key) || h === authHeader)).map((h) => [h.key, h.value]));
     let body; let bodyRaw;
     const mode = r.body && r.body.mode;
     if (mode === 'raw' && r.body.raw) {
@@ -393,9 +395,11 @@ function importCollection(collection) {
     if (!assertions.some((a) => a.type === 'status')) assertions.unshift({ type: 'status', op: 'lt', expected: 400, label: 'HTTP status < 400 (imported default)' });
     const inherited = (r.auth && r.auth.type && r.auth.type !== 'inherit') ? r.auth : (col.auth || {});
     const inheritedAuth = String(inherited.type || '');
-    const auth = /noauth/i.test(inheritedAuth) ? 'none' : 'default';
+    // A Bearer {{access_token}} header means an earlier test supplies the token — do not let the connector overwrite it.
+    const auth = /noauth/i.test(inheritedAuth) || authHeader ? 'none' : 'default';
     const apiType = /\/dw\/(shop|data)\//.test(endpoint) || /\/dw\/oauth2\//.test(endpoint) ? 'OCAPI'
-      : /shopper-(products|search|baskets|auth)|\/shopper\/auth\//.test(endpoint) ? 'SCAPI'
+      : /shopper-(products|search|baskets|auth)|\/shopper\/auth\/|\/custom\/[^/?#]+\/v\d+\/|\/organizations\/[^/?#]+\//.test(endpoint)
+        && !/\/services\//i.test(endpoint) ? 'SCAPI'
       : /apexrest/i.test(endpoint) ? 'Apex REST'
       : /composite/i.test(endpoint) ? 'Composite'
       : /Soap/i.test(endpoint) ? 'SOAP'

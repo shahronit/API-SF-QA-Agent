@@ -80,6 +80,13 @@
       </div>`);
 
       const out = view.querySelector('[data-out]');
+      on(out, 'click', '[data-xtab]', (e, b) => {
+        const root = b.closest('[data-xv]');
+        if (!root) return;
+        const id = b.dataset.xtab;
+        root.querySelectorAll('[data-xtab]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
+        root.querySelectorAll('[data-xpane]').forEach((p) => p.classList.toggle('hidden', p.dataset.xpane !== id));
+      });
       const input = view.querySelector('#say');
       const form = view.querySelector('[data-form]');
       const fileBox = view.querySelector('[data-file]');
@@ -94,7 +101,7 @@
         try { file = await readFile(f); drawFile(); input.focus(); } catch (e) { toastError(e, 'File not added'); }
       };
 
-      const drawRun = (run, items, info) => {
+      const drawRun = (run, items, info, full) => {
         const tests = (info && info.tests) || [];
         const meta = Object.fromEntries(tests.map((t) => [t.id, t]));
         const seen = new Set(items.map((r) => r.testCaseId));
@@ -118,7 +125,11 @@
               <button class="btn sm" data-dl="postman" data-run="${run.id}">${ic('download')} Postman collection</button>
               <button class="btn sm" data-dl="playwright" data-run="${run.id}">${ic('download')} Playwright script</button>
               <button class="btn sm" data-dl="environment" title="Postman environment with the variables these scripts use. Secret values are left empty.">${ic('download')} Environment</button>
-            </div>`}</div>`);
+            </div>`}</div>
+          ${running || !(full && full.length) ? '' : full.map((row) => {
+            const view = C.exchangeView(row);
+            return h`<div class="card mt"><div class="card-head"><h2>Response</h2><div class="row" style="gap:14px">${method(row.method)}<span class="small">${row.title}</span><span>${row.response && row.response.status !== undefined ? C.statusCode(row.response.status) : ''}</span></div></div><div class="card-body">${view.html}</div></div>`;
+          })}`);
       };
 
       const DOWNLOADS = {
@@ -148,7 +159,14 @@
               api.get(`/api/runs/${encodeURIComponent(runId)}/results${api.qs({ pageSize: 200, sort: 'seq', dir: 'ASC' })}`),
             ]);
             if (!alive || mem.runId !== runId) return;
-            drawRun(run, res.items || [], info);
+            let full = [];
+            if (!isRunning(run)) {
+              const ids = (res.items || []).map((row) => row.id).filter(Boolean).slice(0, 8);
+              const loaded = await Promise.all(ids.map((id) => api.get(`/api/results/${encodeURIComponent(id)}`).catch(() => null)));
+              if (!alive || mem.runId !== runId) return;
+              full = loaded.filter((row) => row && row.response);
+            }
+            drawRun(run, res.items || [], info, full);
             if (isRunning(run)) timer = setTimeout(tick, POLL_MS);
           } catch (e) {
             if (alive) out.innerHTML = String(errorBox(e));

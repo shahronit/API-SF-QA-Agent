@@ -99,6 +99,19 @@ test('extractsFromScript reads collectionVariables.set', () => {
   assert.deepEqual(ex.find((e) => e.var === 'accountId'), { var: 'accountId', path: '$.id' });
 });
 
+test('extractsFromScript reads jsonBody.access_token and nested app_token (Postman SLAS scripts)', () => {
+  const ex = extractsFromScript(`
+    pm.test("Status code is 200", function () { pm.response.to.have.status(200); });
+    var jsonBody= pm.response.json();
+    pm.environment.set("access_token", jsonBody.access_token);
+    pm.environment.set("app_token", jsonBody.data.app_token);
+    pm.environment.set("basket_id", jsonBody.basketId);
+  `);
+  assert.deepEqual(ex.find((e) => e.var === 'access_token'), { var: 'access_token', path: '$.access_token' });
+  assert.deepEqual(ex.find((e) => e.var === 'app_token'), { var: 'app_token', path: '$.data.app_token' });
+  assert.deepEqual(ex.find((e) => e.var === 'basket_id'), { var: 'basket_id', path: '$.basketId' });
+});
+
 test('seedFromProject fills organization_id for demo and aliases', () => {
   const demo = seedFromProject({ mode: 'demo', testDataConfig: { variables: {} }, integrationConfig: {} });
   assert.equal(demo.organization_id, DEMO_ORG_ID);
@@ -284,6 +297,42 @@ test('projectPayload + validateProject: HTTP-only vs Salesforce vs SFCC', () => 
     }),
     /Salesforce or Commerce Cloud host/,
   );
+});
+
+test('importCollection keeps Bearer {{access_token}} and extracts jsonBody token scripts', () => {
+  const drafts = importCollection({
+    info: { name: 'Dining', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
+    item: [{
+      name: 'Get Access Token',
+      request: {
+        method: 'POST',
+        url: 'https://{{shortCode}}.api.commercecloud.salesforce.com/shopper/auth/v1/organizations/{{organization_id}}/oauth2/token',
+        auth: { type: 'basic', basic: [{ key: 'username', value: '{{username}}' }, { key: 'password', value: '{{password}}' }] },
+        body: { mode: 'urlencoded', urlencoded: [{ key: 'grant_type', value: 'client_credentials' }] },
+      },
+      event: [{ listen: 'test', script: { exec: [
+        'pm.test("Status code is 200", function () { pm.response.to.have.status(200); });',
+        'var jsonBody= pm.response.json();',
+        'pm.environment.set("access_token", jsonBody.access_token);',
+      ] } }],
+    }, {
+      name: 'Custom Dining Availability API',
+      request: {
+        method: 'GET',
+        url: 'https://{{shortCode}}.api.commercecloud.salesforce.com/custom/dining/v1/organizations/{{organization_id}}/availability',
+        header: [
+          { key: 'Authorization', value: 'Bearer {{access_token}}' },
+          { key: 'c_authtoken', value: '{{app_token}}' },
+        ],
+      },
+    }],
+  });
+  const token = drafts.find((d) => d.title === 'Get Access Token');
+  const dining = drafts.find((d) => d.title === 'Custom Dining Availability API');
+  assert.deepEqual(token.extract.find((e) => e.var === 'access_token'), { var: 'access_token', path: '$.access_token' });
+  assert.equal(dining.auth, 'none', 'variable Authorization must not be overwritten by the connector');
+  assert.match(dining.headers.Authorization || dining.headers.authorization, /Bearer \{\{\s*access_token\s*\}\}/);
+  assert.equal(dining.headers.c_authtoken, '{{app_token}}');
 });
 
 test('importCollection keeps formdata, graphql, nested folder, prerequest, auth, examples on extra', () => {
