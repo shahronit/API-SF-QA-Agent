@@ -188,12 +188,23 @@ function explainResponse({ status, body, method, url }) {
   if (code) evidence.push(`errorCode: ${code}`);
   if (first.message) evidence.push(`message: ${String(first.message).slice(0, 400)}`);
   if (first.fields && first.fields.length) evidence.push(`fields: ${first.fields.join(', ')}`);
+  let title = known ? known.title : `${def[0]} (HTTP ${status})`;
+  let cause = known ? known.cause : def[1];
+  let action = known ? known.action : def[2];
+  let category = known ? known.category : def[3];
+  // Private-client SLAS guest token without Basic id:secret looks like a generic 401.
+  if (status === 401 && /\/oauth2\/token|\/dw\/oauth2\/access_token/i.test(String(url || ''))) {
+    title = 'SLAS token request was not authenticated (HTTP 401)';
+    cause = 'Salesforce rejected the client credentials. Private-client guest tokens need HTTP Basic with the SLAS private client id and secret — Postman description text or a public client id alone is not enough.';
+    action = 'Set private_client_id / private_client_secret (or username / password) on the active environment, or SFCC_<PREFIX>_CLIENT_ID and SFCC_<PREFIX>_CLIENT_SECRET in .env, then re-run.';
+    category = 'authentication';
+  }
   return {
     code: code || `HTTP_${status}`,
-    title: known ? known.title : `${def[0]} (HTTP ${status})`,
-    cause: known ? known.cause : def[1],
-    action: known ? known.action : def[2],
-    category: known ? known.category : def[3],
+    title,
+    cause,
+    action,
+    category,
     evidence,
     message: first.message || null,
   };

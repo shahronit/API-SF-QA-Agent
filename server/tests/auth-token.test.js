@@ -178,7 +178,8 @@ test('imported Basic auth is sent, and empty environment variables are reported'
     tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
     headers: {}, query: {}, vars: { username: '', password: '' }, project: PROJECT, target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
   });
-  assert.equal(empty.blocked.title, 'Basic auth credentials were not provided');
+  assert.equal(empty.blocked.code, 'SLAS_PRIVATE_SECRET_MISSING');
+  assert.equal(empty.blocked.title, 'SLAS private client secret is missing');
 });
 
 test('SLAS Basic auth uses private_client_* or SFCC env when username/password are empty', async () => {
@@ -216,12 +217,16 @@ test('SLAS Basic auth uses private_client_* or SFCC env when username/password a
     project: PROJECT,
     target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
   });
-  assert.equal(masked.blocked.code, 'AUTH_CREDENTIALS_MISSING');
+  assert.equal(masked.blocked.code, 'SLAS_PRIVATE_SECRET_MISSING');
 
   process.env.SFCC_TOKENTEST_CLIENT_ID = 'dddddddd-eeee-ffff-0000-111111111111';
   delete process.env.SFCC_TOKENTEST_CLIENT_SECRET;
-  const publicOnly = await applyCaseAuth({
-    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
+  const privateMissingSecret = await applyCaseAuth({
+    tc: {
+      title: 'SLAS - Private Client - Guest - Access Token',
+      auth: 'default',
+      extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } },
+    },
     headers: {}, query: {},
     vars: {
       username: '',
@@ -233,9 +238,9 @@ test('SLAS Basic auth uses private_client_* or SFCC env when username/password a
     project: { ...PROJECT, integrationConfig: { commerce: { credentialRef: 'TOKENTEST', enabled: true } } },
     target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
   });
-  assert.equal(publicOnly.blocked, undefined, 'description-text secrets must not block SLAS when a public client id exists');
-  assert.equal(publicOnly.source, 'slas-connector-fallback');
-  assert.equal(publicOnly.auth, 'default');
+  assert.equal(privateMissingSecret.blocked.code, 'SLAS_PRIVATE_SECRET_MISSING',
+    'must block private-client SLAS instead of sending a public client_id body that returns HTTP 401');
+  assert.match(privateMissingSecret.blocked.action, /SFCC_TOKENTEST_CLIENT_SECRET|private_client_secret/);
   delete process.env.SFCC_TOKENTEST_CLIENT_ID;
 });
 });

@@ -372,21 +372,6 @@ async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
     const rawPass = interpolate(String(extraAuth.password || extraAuth.pass || ''), vars, missing);
     const filled = resolveBasicCreds(rawUser, rawPass, vars, project, target);
     if (!filled.user || !filled.pass) {
-      // SLAS token calls: when the Postman env left username/password empty (or description
-      // text), fall through to the Commerce connector — private Basic from SFCC_* secrets, or
-      // public client_id in the form — instead of blocking before the request is sent.
-      if (isSlasTokenTarget(target)) {
-        const ref = ((project && project.integrationConfig) || {}).commerce
-          ? (((project.integrationConfig || {}).commerce || {}).credentialRef || (project && project.credentialRef))
-          : (project && project.credentialRef);
-        const creds = commerceCredentials(ref || (project && project.credentialRef));
-        const pub = usableBasicPart(vars.public_client_id, 2)
-          || usableBasicPart(vars.client_id, 2)
-          || (creds && isUsableCredential(creds.clientId) ? creds.clientId : '');
-        if (pub || (creds && isUsableCredential(creds.clientId))) {
-          return { auth: 'default', missing: [...missing], source: 'slas-connector-fallback' };
-        }
-      }
       const why = (value) => {
         if (isMaskedValue(value)) return 'holds a placeholder from a previous save, not the real secret';
         if (presentCredential(value) || isDescription(value, 2)) return 'holds a description instead of a value';
@@ -395,19 +380,39 @@ async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
       const which = !filled.user && !filled.pass
         ? `username ${why(rawUser)} and the password ${why(rawPass)}`
         : !filled.user ? `username ${why(rawUser)}` : `password ${why(rawPass)}`;
+      // Private-client SLAS (Basic on /oauth2/token) must not fall through to a public
+      // client_id body — that produces a confusing HTTP 401 "No valid credentials".
+      const slas = isSlasTokenTarget(target);
+      const ref = slas
+        ? ((((project && project.integrationConfig) || {}).commerce || {}).credentialRef || (project && project.credentialRef))
+        : null;
+      const prefix = String(ref || 'PREFIX').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'PREFIX';
+      const descSecret = isDescription(vars.private_client_secret, 4) || isDescription(rawPass, 4);
       return {
         auth: 'none',
         missing: [...missing],
         blocked: {
-          code: 'AUTH_CREDENTIALS_MISSING',
-          title: 'Basic auth credentials were not provided',
-          cause: `This request uses HTTP Basic. The ${which} on the test and in the active environment.`,
-          action: isSlasTokenTarget(target)
-            ? 'Open Connections, choose Edit on the environment file and set username / password (or private_client_id / private_client_secret) to the SLAS private client id and secret. You can also set SFCC_<PREFIX>_CLIENT_ID and SFCC_<PREFIX>_CLIENT_SECRET in .env.'
+          code: slas ? 'SLAS_PRIVATE_SECRET_MISSING' : 'AUTH_CREDENTIALS_MISSING',
+          title: slas
+            ? 'SLAS private client secret is missing'
+            : 'Basic auth credentials were not provided',
+          cause: slas
+            ? (`This is a private-client guest token request (HTTP Basic). ${which}`
+              + (descSecret
+                ? ' The environment still has Postman description text where the secret belongs.'
+                : '')
+              + ' Sending without the secret makes SLAS return HTTP 401.')
+            : `This request uses HTTP Basic. The ${which} on the test and in the active environment.`,
+          action: slas
+            ? `Open Connections → Edit the environment and set private_client_id / private_client_secret (or username / password) to the real SLAS private client values. Or set SFCC_${prefix}_CLIENT_ID and SFCC_${prefix}_CLIENT_SECRET in .env, then restart the server.`
             : 'Open Connections, choose Edit on the environment file and fill these values.',
-          actionLabel: 'Check environment',
+          actionLabel: 'Set SLAS private secret',
           category: 'configuration',
-          evidence: [...missing].map((name) => `{{${name}}} is not set`),
+          evidence: [
+            ...[...missing].map((name) => `{{${name}}} is not set`),
+            slas ? `SFCC_${prefix}_CLIENT_SECRET is ${process.env[`SFCC_${prefix}_CLIENT_SECRET`] ? 'set' : 'not set in .env'}` : null,
+            descSecret ? 'private_client_secret looks like Postman description text, not a secret' : null,
+          ].filter(Boolean),
         },
       };
     }
