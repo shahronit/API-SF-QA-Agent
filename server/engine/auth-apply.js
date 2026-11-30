@@ -372,6 +372,21 @@ async function applyCaseAuth({ tc, headers, query, vars, project, target }) {
     const rawPass = interpolate(String(extraAuth.password || extraAuth.pass || ''), vars, missing);
     const filled = resolveBasicCreds(rawUser, rawPass, vars, project, target);
     if (!filled.user || !filled.pass) {
+      // SLAS token calls: when the Postman env left username/password empty (or description
+      // text), fall through to the Commerce connector — private Basic from SFCC_* secrets, or
+      // public client_id in the form — instead of blocking before the request is sent.
+      if (isSlasTokenTarget(target)) {
+        const ref = ((project && project.integrationConfig) || {}).commerce
+          ? (((project.integrationConfig || {}).commerce || {}).credentialRef || (project && project.credentialRef))
+          : (project && project.credentialRef);
+        const creds = commerceCredentials(ref || (project && project.credentialRef));
+        const pub = usableBasicPart(vars.public_client_id, 2)
+          || usableBasicPart(vars.client_id, 2)
+          || (creds && isUsableCredential(creds.clientId) ? creds.clientId : '');
+        if (pub || (creds && isUsableCredential(creds.clientId))) {
+          return { auth: 'default', missing: [...missing], source: 'slas-connector-fallback' };
+        }
+      }
       const why = (value) => {
         if (isMaskedValue(value)) return 'holds a placeholder from a previous save, not the real secret';
         if (presentCredential(value) || isDescription(value, 2)) return 'holds a description instead of a value';

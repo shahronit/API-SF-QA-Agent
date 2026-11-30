@@ -50,12 +50,21 @@ function normalizeValues(values) {
   })).filter((v) => v.key);
 }
 
+/** Postman often stores the field description ("The private client secret…") as the value. */
+function isDescriptionCredential(key, value) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s || !/\s/.test(s)) return false;
+  return /secret|client[_-]?id|pass(word)?$|(^|[_-])pw$|token|authorization|credential/i.test(String(key || ''));
+}
+
 function valuesToMap(values) {
   const out = {};
   for (const v of normalizeValues(values)) {
     if (!v.enabled) continue;
     // Mask glyphs left from a Save after the API masked the response are not real secrets.
     if (isMaskedValue(v.value)) continue;
+    // Description sentences are not credentials — omit so SLAS/.env fallbacks can fill in.
+    if (isDescriptionCredential(v.key, v.value)) continue;
     out[v.key] = v.value;
   }
   return out;
@@ -198,6 +207,6 @@ function mergeVars({ project, environment, collection, local }) {
 }
 
 module.exports = {
-  normalizeValues, valuesToMap, isPrivate, checklist, list, active, setActive, create, update, duplicate, remove,
+  normalizeValues, valuesToMap, isPrivate, isDescriptionCredential, checklist, list, active, setActive, create, update, duplicate, remove,
   fromPostman, toPostman, collectionVars, mergeVars,
 };

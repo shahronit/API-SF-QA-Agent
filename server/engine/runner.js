@@ -18,7 +18,7 @@ const { analyse, summarise } = require('./analyzer');
 const { checkOperation, isProduction } = require('./safety');
 const contracts = require('./contracts');
 const ai = require('./ai');
-const { seedFromProject, seedOrgFromSalesforce, seedAuthVars, knownFallback, applyCommerceOrg } = require('./run-vars');
+const { seedFromProject, seedOrgFromSalesforce, seedAuthVars, knownFallback, applyCommerceOrg, applyCommerceAliases } = require('./run-vars');
 const envs = require('./environments');
 const { inferHttpOriginForProject, persistHttpOrigin } = require('./collection-import');
 const bodyEncode = require('./body-encode');
@@ -109,15 +109,16 @@ async function execute(run, project, testCases, state) {
     environmentVars: envs.valuesToMap(activeEnv && (activeEnv.values || activeEnv.envValues)),
     collectionVars,
   });
-  const looksLikeSfId = (v) => /^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$/.test(String(v || ''));
-  if (userVars.siteId && !looksLikeSfId(userVars.siteId)) {
+  // SFCC Postman collections use {{siteId}} for the site name (PCL). Keep it and mirror onto ccSiteId —
+  // do not delete siteId (that made runs report "{{siteId}} is not set" while Connections showed it Set).
+  if (userVars.siteId && !/^00D/i.test(String(userVars.siteId))) {
     userVars.ccSiteId = userVars.ccSiteId || userVars.siteId;
-    delete userVars.siteId;
   }
   if (userVars.orgId && !/^00D/i.test(String(userVars.orgId))) {
     userVars.ccOrgId = userVars.ccOrgId || userVars.orgId;
   }
   applyCommerceOrg(userVars, project);
+  applyCommerceAliases(userVars, project);
   await seedOrgFromSalesforce(userVars, sf);
   const inferredHttp = inferHttpOriginForProject(project, testCases);
   if (inferredHttp) persistHttpOrigin(project, inferredHttp);
@@ -138,6 +139,8 @@ async function execute(run, project, testCases, state) {
     ...userVars,
     httpBaseUrl: httpBase || userVars.httpBaseUrl || '',
   };
+  // Re-alias after httpBaseUrl / cc* are merged so {{HOST}}, {{api-gw-host}}, {{version_2}} resolve.
+  applyCommerceAliases(vars, project);
   const varSource = {}; // var -> testCase id that produced it
   const counts = { passed: 0, failed: 0, blocked: 0, skipped: 0, apiErrors: 0, sfErrors: 0 };
   const created = [];
@@ -654,7 +657,10 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
     return blockedResult(base, { ...httpFor(project).unavailableExplanation(), category: 'configuration' });
   }
   const needsTok = (tc.tags || []).includes('needs-http-token') || ((project.integrationConfig || {}).http || {}).needsBearer;
-  if (httpTest && needsTok && tc.auth !== 'none' && !localVars.httpToken && !localVars.accessToken && !localVars.token && !localVars.bearerToken) {
+  // Token-minting calls (Get App Token / unified auth) are how the suite obtains the bearer —
+  // do not block them for a missing HTTP_<PREFIX>_TOKEN.
+  const acquiresHttpToken = /\/auth\/token|\/oauth2\/token|\/access_token|app.?token|unified/i.test(`${tc.title || ''} ${endpoint || ''}`);
+  if (httpTest && needsTok && !acquiresHttpToken && tc.auth !== 'none' && !localVars.httpToken && !localVars.accessToken && !localVars.token && !localVars.bearerToken) {
     return blockedResult(base, { ...httpFor(project).tokenMissingExplanation(), category: 'configuration' });
   }
   if (httpTest && tc.auth !== 'none') {

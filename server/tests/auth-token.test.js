@@ -217,5 +217,25 @@ test('SLAS Basic auth uses private_client_* or SFCC env when username/password a
     target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
   });
   assert.equal(masked.blocked.code, 'AUTH_CREDENTIALS_MISSING');
+
+  process.env.SFCC_TOKENTEST_CLIENT_ID = 'dddddddd-eeee-ffff-0000-111111111111';
+  delete process.env.SFCC_TOKENTEST_CLIENT_SECRET;
+  const publicOnly = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{username}}', password: '{{password}}' } } },
+    headers: {}, query: {},
+    vars: {
+      username: '',
+      password: '',
+      private_client_id: 'Private client when client was created in SLAS',
+      private_client_secret: 'The private client secret from SLAS admin',
+      public_client_id: 'dddddddd-eeee-ffff-0000-111111111111',
+    },
+    project: { ...PROJECT, integrationConfig: { commerce: { credentialRef: 'TOKENTEST', enabled: true } } },
+    target: '/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(publicOnly.blocked, undefined, 'description-text secrets must not block SLAS when a public client id exists');
+  assert.equal(publicOnly.source, 'slas-connector-fallback');
+  assert.equal(publicOnly.auth, 'default');
+  delete process.env.SFCC_TOKENTEST_CLIENT_ID;
 });
 });

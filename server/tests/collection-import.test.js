@@ -148,6 +148,67 @@ test('seedFromProject maps Commerce orgId onto {{organization_id}}', () => {
   assert.equal(fromEnv.organization_id, 'from-env');
 });
 
+test('SFCC siteId / HOST / short_code stay resolvable for Postman runs', () => {
+  const seeded = seedFromProject({
+    mode: 'live',
+    orgKind: 'sfcc-b2c',
+    testDataConfig: { variables: {} },
+    integrationConfig: {
+      commerce: { enabled: true, orgId: 'f_ecom_blnk_010', siteId: 'PCL', shortCode: 'vqa8a34l' },
+      http: { baseUrl: 'https://gw.qa-api.princess.com' },
+    },
+  }, {
+    environmentVars: {
+      siteId: 'PCL',
+      ocapi_site: 'PCL',
+      site_id: '',
+      short_code: '',
+      shortCode: 'vqa8a34l',
+      host: 'https://{{shortCode}}.api.commercecloud.salesforce.com',
+      version: 'v2',
+      'c_pcl-client-id': 'aabbccddeeff00112233445566778899',
+      'pcl-client-id': '',
+    },
+  });
+  assert.equal(seeded.siteId, 'PCL');
+  assert.equal(seeded.ccSiteId, 'PCL');
+  assert.equal(seeded.ocapi_site, 'PCL');
+  assert.equal(seeded.site_id, 'PCL');
+  assert.equal(seeded.short_code, 'vqa8a34l');
+  assert.equal(seeded.HOST, 'https://vqa8a34l.api.commercecloud.salesforce.com');
+  assert.equal(seeded.host, 'https://vqa8a34l.api.commercecloud.salesforce.com');
+  assert.equal(seeded.version_2, 'v2');
+  assert.equal(seeded['pcl-client-id-sandbox'], 'aabbccddeeff00112233445566778899');
+  assert.equal(seeded['api-gw-host'], 'https://gw.qa-api.princess.com');
+  // Runner used to delete non-SF siteId into ccSiteId only — knownFallback must still resolve {{siteId}}.
+  assert.equal(knownFallback('siteId', { ccSiteId: 'PCL' }, {
+    integrationConfig: { commerce: { siteId: 'PCL' } },
+  }), 'PCL');
+  assert.equal(knownFallback('HOST', { host: 'https://example.api.commercecloud.salesforce.com' }, {}), 'https://example.api.commercecloud.salesforce.com');
+  assert.equal(knownFallback('short_code', { shortCode: 'abc123' }, {}), 'abc123');
+  assert.equal(knownFallback('version_2', { version: 'v2' }, {}), 'v2');
+  assert.equal(knownFallback('pcl-client-id-sandbox', { 'c_pcl-client-id': 'abc' }, {}), 'abc');
+  assert.equal(knownFallback('api-gw-host', {}, {
+    integrationConfig: { http: { baseUrl: 'https://gw.example.com/' } },
+  }), 'https://gw.example.com');
+});
+
+test('valuesToMap skips Postman description text for credential keys', () => {
+  const envs = require('../engine/environments');
+  const map = envs.valuesToMap([
+    { key: 'siteId', value: 'PCL', enabled: true },
+    { key: 'private_client_id', value: 'Private client when client was created in SLAS', enabled: true },
+    { key: 'private_client_secret', value: 'The private client secret from SLAS admin', enabled: true },
+    { key: 'public_client_id', value: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', enabled: true },
+    { key: 'short_code', value: '', enabled: true },
+  ]);
+  assert.equal(map.siteId, 'PCL');
+  assert.equal(map.private_client_id, undefined);
+  assert.equal(map.private_client_secret, undefined);
+  assert.equal(map.public_client_id, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  assert.equal(map.short_code, '');
+});
+
 test('SFCC collection organization_id becomes commerce orgId', () => {
   const hints = detectHints({
     info: { name: 'SFCC SLAS' },
