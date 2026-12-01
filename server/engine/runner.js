@@ -16,6 +16,7 @@ const { evaluate } = require('./assertions');
 const { validateRecord } = require('./validator');
 const { analyse, summarise } = require('./analyzer');
 const { checkOperation, isProduction } = require('./safety');
+const { compareRunOrder } = require('./run-order');
 const contracts = require('./contracts');
 const ai = require('./ai');
 const { seedFromProject, seedOrgFromSalesforce, seedAuthVars, knownFallback, applyCommerceOrg, applyCommerceAliases } = require('./run-vars');
@@ -23,7 +24,7 @@ const envs = require('./environments');
 const { inferHttpOriginForProject, persistHttpOrigin } = require('./collection-import');
 const bodyEncode = require('./body-encode');
 const { injectOAuthTokenBody } = require('./oauth-inject');
-const { applyCaseAuth } = require('./auth-apply');
+const { applyCaseAuth, isSlasTokenTarget } = require('./auth-apply');
 const sandbox = require('./script-sandbox');
 const { extractsFromScript } = require('./collection-import');
 const cookies = require('./cookie-jar');
@@ -61,7 +62,9 @@ function stopRun(runId) {
  */
 function startRun({ project, testCases, user, options = {} }) {
   const id = `EX-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  const ordered = [...testCases].sort((a, b) => a.seq - b.seq);
+  const ordered = options.preserveOrder
+    ? [...testCases]
+    : [...testCases].sort((a, b) => compareRunOrder(a, b, project.sequenceCustom));
   const run = {
     id, projectId: project.id, environment: project.environment, user, label: options.label || null, trigger: options.trigger || 'manual',
     status: 'running', startedAt: now(), total: ordered.length, passed: 0, failed: 0, blocked: 0, skipped: 0, apiErrors: 0, sfErrors: 0,
@@ -451,7 +454,11 @@ async function sendWithSession({ project, sf, method, path, headers, query, body
   const headerCopy = { ...(headers || {}) };
   const abs = /^https?:\/\//i.test(String(path || ''));
   const hasAuth = Object.keys(headerCopy).some((h) => /^authorization$/i.test(h) && String(headerCopy[h] || '').trim());
-  const generic = abs && (auth === 'none' || hasAuth || isHttpRequest({ apiType, path }));
+  // SLAS / OCAPI token calls must use the Commerce connector, same as Try an API.
+  // The generic client would forward a bearer token or a public client_id in the body
+  // and SLAS would answer 401 even when the private client secret is configured.
+  const tokenCall = isSlasTokenTarget(path);
+  const generic = abs && !tokenCall && (auth === 'none' || hasAuth || isHttpRequest({ apiType, path }));
   if (generic) {
     const u = new URL(path);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== '') u.searchParams.set(k, String(v));
@@ -663,7 +670,8 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
   if (httpTest && needsTok && !acquiresHttpToken && tc.auth !== 'none' && !localVars.httpToken && !localVars.accessToken && !localVars.token && !localVars.bearerToken) {
     return blockedResult(base, { ...httpFor(project).tokenMissingExplanation(), category: 'configuration' });
   }
-  if (httpTest && tc.auth !== 'none') {
+  const tokenCall = isSlasTokenTarget(endpoint) || acquiresHttpToken;
+  if (httpTest && tc.auth !== 'none' && !tokenCall) {
     const tok = localVars.httpToken || localVars.bearerToken || localVars.accessToken || localVars.token;
     if (tok && !Object.keys(headers || {}).some((h) => /^authorization$/i.test(h))) {
       headers.Authorization = `Bearer ${tok}`;
@@ -671,9 +679,10 @@ async function executeOne({ tc, base, sf, project, vars, varSource, run, created
   }
   // Shopper / custom SCAPI calls need the guest (or private-client) token from Get Access Token —
   // the same Bearer {{access_token}} Try an API sends after the Postman test script runs.
+  // The token call itself must not receive that bearer: it authenticates with HTTP Basic.
   const shopperTok = capturedShopperToken(localVars);
   const hasAuthHeader = Object.keys(headers || {}).some((h) => /^authorization$/i.test(h) && String(headers[h] || '').trim());
-  if (commerceTest && shopperTok && (requestAuth === 'default' || !hasAuthHeader)) {
+  if (commerceTest && shopperTok && !tokenCall && (requestAuth === 'default' || !hasAuthHeader)) {
     if (!hasAuthHeader) headers.Authorization = `Bearer ${shopperTok}`;
     requestAuth = 'none';
   }

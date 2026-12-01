@@ -242,5 +242,26 @@ test('SLAS Basic auth uses private_client_* or SFCC env when username/password a
     'must block private-client SLAS instead of sending a public client_id body that returns HTTP 401');
   assert.match(privateMissingSecret.blocked.action, /SFCC_TOKENTEST_CLIENT_SECRET|private_client_secret/);
   delete process.env.SFCC_TOKENTEST_CLIENT_ID;
+
+  process.env.SFCC_TOKENTEST_CLIENT_ID = 'private-from-dotenv-id';
+  process.env.SFCC_TOKENTEST_CLIENT_SECRET = 'private-from-dotenv-secret';
+  const paired = {};
+  const viaPair = await applyCaseAuth({
+    tc: { auth: 'default', extra: { auth: { type: 'basic', username: '{{private_client_id}}', password: '{{private_client_secret}}' } } },
+    headers: paired, query: {},
+    vars: {
+      private_client_id: 'Private client when client was created in SLAS',
+      private_client_secret: 'The private client secret from SLAS admin',
+      client_id: 'public-client-should-not-be-basic-user',
+      access_token: 'stale-shopper-token',
+    },
+    project: { ...PROJECT, integrationConfig: { commerce: { credentialRef: 'TOKENTEST', enabled: true } } },
+    target: 'https://short.api.commercecloud.salesforce.com/shopper/auth/v1/organizations/f_ecom_x/oauth2/token',
+  });
+  assert.equal(viaPair.blocked, undefined);
+  assert.equal(paired.Authorization, `Basic ${Buffer.from('private-from-dotenv-id:private-from-dotenv-secret').toString('base64')}`,
+    'description text and a public client_id must not be sent; use the same SFCC private pair as Try an API');
+  delete process.env.SFCC_TOKENTEST_CLIENT_ID;
+  delete process.env.SFCC_TOKENTEST_CLIENT_SECRET;
 });
 });

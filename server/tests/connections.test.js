@@ -187,8 +187,8 @@ test('a token request keeps Basic auth supplied on the test', async () => {
     const res = await cc.request({
       method: 'POST',
       path: '/shopper/auth/v1/organizations/f_ecom_blnk_003/oauth2/token',
-      headers: { Authorization: basic },
-      body: { grant_type: 'client_credentials', channel_id: 'PCL' },
+      headers: { Authorization: basic, 'Content-Type': 'application/x-www-form-urlencoded' },
+      bodyRaw: 'grant_type=client_credentials&client_id=public-client-id&channel_id=PCL',
       auth: 'none',
     });
     assert.equal(res.status, 200);

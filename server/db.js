@@ -182,6 +182,7 @@ db.exec(SCHEMA);
 try { db.exec('ALTER TABLE stories ADD COLUMN endpointIds TEXT'); } catch { /* already present */ }
 try { db.exec('ALTER TABLE saved_requests ADD COLUMN extra TEXT'); } catch { /* already present */ }
 try { db.exec('ALTER TABLE test_cases ADD COLUMN extra TEXT'); } catch { /* already present */ }
+try { db.exec('ALTER TABLE projects ADD COLUMN sequenceCustom INTEGER NOT NULL DEFAULT 0'); } catch { /* already present */ }
 
 const JSON_FIELDS = {
   projects: ['testDataConfig', 'integrationConfig', 'notificationConfig', 'businessConfig'],

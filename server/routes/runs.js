@@ -13,6 +13,7 @@ const { explainResponse } = require('../lib/errors');
 const { prioritise } = require('../engine/priority');
 const { compareRuns, flakyTests, qualityGate } = require('../engine/run-compare');
 const { projectFrom, getProject, paginate, inFilter, likeFilter, dateRange } = require('./util');
+const { referencedNames, orderByIds, insertMissingProducers, compareRunOrder } = require('../engine/run-order');
 
 function selectTests(p, body) {
   const where = ['projectId = $p']; const params = { p: p.id };
@@ -26,13 +27,13 @@ function selectTests(p, body) {
   if (f.tag) { params.tag = `%"${f.tag}"%`; where.push('tags LIKE $tag'); }
   if (!body.includeDrafts) where.push("status != 'draft'");
   where.push("status != 'disabled'");
-  return repo.find('test_cases', where.join(' AND '), params, 'ORDER BY seq');
+  return repo.find('test_cases', where.join(' AND '), params).sort((a, b) => compareRunOrder(a, b, p.sequenceCustom));
 }
 
-/** Pull in upstream tests that produce variables a selected test needs. */
-function withDependencies(p, tests) {
+/** Pull in upstream tests that produce variables a selected test needs. An explicit `order` is kept; a missing producer is inserted just before the first case that needs it. */
+function withDependencies(p, tests, order) {
   const { extractsFromScript } = require('../engine/collection-import');
-  const all = repo.find('test_cases', "projectId = $p AND status != 'disabled'", { p: p.id }, 'ORDER BY seq');
+  const all = repo.find('test_cases', "projectId = $p AND status != 'disabled'", { p: p.id }).sort((a, b) => compareRunOrder(a, b, p.sequenceCustom));
   const producers = {};
   const note = (name, t) => { if (name && !producers[name]) producers[name] = t; };
   for (const t of all) {
@@ -44,20 +45,20 @@ function withDependencies(p, tests) {
     }
     if (/app.?token|unified/i.test(`${t.title} ${t.endpoint}`)) note('app_token', t);
   }
+  const explicit = Array.isArray(order) && order.length ? order : null;
+  if (explicit) return insertMissingProducers(orderByIds(tests, explicit), producers);
   const selected = new Map(tests.map((t) => [t.id, t]));
   let changed = true;
   while (changed) {
     changed = false;
     for (const t of [...selected.values()]) {
-      const x = t.extra || {};
-      const text = JSON.stringify([t.endpoint, t.body, t.bodyRaw, t.query, t.headers, t.assertions, x.auth, x.urlencoded, x.formData]);
-      for (const m of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*\}\}/g)) {
-        const prod = producers[m[1]];
-        if (prod && !selected.has(prod.id) && prod.seq < t.seq) { selected.set(prod.id, prod); changed = true; }
+      for (const name of referencedNames(t)) {
+        const prod = producers[name];
+        if (prod && !selected.has(prod.id) && compareRunOrder(prod, t, p.sequenceCustom) < 0) { selected.set(prod.id, prod); changed = true; }
       }
     }
   }
-  return [...selected.values()].sort((a, b) => a.seq - b.seq);
+  return [...selected.values()].sort((a, b) => compareRunOrder(a, b, p.sequenceCustom));
 }
 
 /** Traceability of the latest approved proposal for the run's story (single-story runs only). */
@@ -72,14 +73,24 @@ route('POST', '/api/runs', (ctx) => {
   const p = projectFrom(ctx);
   const b = ctx.body;
   let tests;
+  let order = null;
   if (b.mode === 'failed') {
     const last = get("SELECT id FROM runs WHERE projectId = $p AND status IN ('completed','stopped') ORDER BY startedAt DESC LIMIT 1", { p: p.id });
     if (!last) throw new HttpError(409, 'There is no previous run to take failed tests from.', { action: 'Run the suite first.' });
-    const ids = all("SELECT DISTINCT testCaseId FROM run_results WHERE runId = $r AND status IN ('failed','blocked')", { r: b.fromRunId || last.id }).map((r) => r.testCaseId);
+    const rows = all("SELECT testCaseId FROM run_results WHERE runId = $r AND status IN ('failed','blocked') ORDER BY seq", { r: b.fromRunId || last.id });
+    const ids = [];
+    const seen = new Set();
+    for (const row of rows) {
+      if (seen.has(row.testCaseId)) continue;
+      seen.add(row.testCaseId);
+      ids.push(row.testCaseId);
+    }
     if (!ids.length) throw new HttpError(409, 'The last run has no failed or blocked tests to re-run.');
     tests = selectTests(p, { testCaseIds: ids });
+    order = ids;
   } else {
     tests = selectTests(p, b);
+    if (Array.isArray(b.order) && b.order.length) order = b.order.map(String);
   }
   if (!tests.length) {
     const ready = repo.count('test_cases', "projectId = $p AND status != 'draft' AND status != 'disabled'", { p: p.id });
@@ -92,7 +103,8 @@ route('POST', '/api/runs', (ctx) => {
         : 'Import a Postman collection to get runnable tests immediately, or generate from a Jira ticket (that path still needs approve).',
     });
   }
-  if (b.resolveDependencies !== false) tests = withDependencies(p, tests);
+  if (b.resolveDependencies !== false) tests = withDependencies(p, tests, order);
+  else if (order) tests = orderByIds(tests, order);
   if (tests.length > 2000) throw new HttpError(400, `Selection contains ${tests.length} tests; the per-run maximum is 2000.`, { action: 'Split the run by story, priority or test type.' });
 
   // Production safety: refuse to start if writes are present without confirmation.
@@ -116,6 +128,7 @@ route('POST', '/api/runs', (ctx) => {
     options: {
       confirmProductionWrites: b.confirmProductionWrites, confirmDelete: b.confirmDelete, label: b.label,
       trigger: b.mode === 'failed' ? 'rerun-failed' : b.trigger || 'manual', filter: b.filter, executor,
+      preserveOrder: Boolean(order),
       postResultToJira: Boolean(b.postResultToJira),
       storyKeys,
       traceability: traceabilityFor(p, tests),

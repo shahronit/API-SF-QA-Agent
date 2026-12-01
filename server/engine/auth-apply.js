@@ -323,38 +323,42 @@ function usableBasicPart(value, words) {
   return String(value).trim();
 }
 
+function commerceRef(project) {
+  const commerce = ((project && project.integrationConfig) || {}).commerce || {};
+  return commerce.credentialRef || (project && project.credentialRef) || '';
+}
+
 /**
- * Resolve Basic auth for an imported request. For SLAS token calls, empty
- * {{username}}/{{password}} fall back to private_client_* in the environment,
- * then to SFCC_* credentials from Connections / .env — the same values Try an API
- * uses when the Auth tab is filled with the private client id and secret.
+ * A private-client id and secret that belong together. A public `client_id`
+ * must not be paired with a private secret — SLAS answers that mix with HTTP 401.
+ */
+function slasPrivatePair(id, secret) {
+  const u = usableBasicPart(id, 2);
+  const p = usableBasicPart(secret, 4);
+  return u && p ? { user: u, pass: p } : null;
+}
+
+/**
+ * Resolve Basic auth for an imported request. For SLAS token calls, empty or
+ * descriptive {{username}}/{{password}} fall back to a complete private-client
+ * pair: private_client_* in the environment, then SFCC_* from Connections / .env.
+ * That is the same pair Try an API injects. A public client id is never used as
+ * the Basic username, and a sample client id is not kept once the secret is missing.
  */
 function resolveBasicCreds(user, pass, vars = {}, project, target) {
-  let u = usableBasicPart(user, 2);
-  let p = usableBasicPart(pass, 4);
-  if ((!u || !p) && isSlasTokenTarget(target)) {
-    if (!u) {
-      u = usableBasicPart(vars.private_client_id, 2)
-        || usableBasicPart(vars.client_id, 2)
-        || usableBasicPart(vars.username, 2);
-    }
-    if (!p) {
-      p = usableBasicPart(vars.private_client_secret, 4)
-        || usableBasicPart(vars.client_secret, 4)
-        || usableBasicPart(vars.password, 4);
-    }
-    if (!u || !p) {
-      const ref = ((project && project.integrationConfig) || {}).commerce
-        ? (((project.integrationConfig || {}).commerce || {}).credentialRef || project.credentialRef)
-        : (project && project.credentialRef);
-      const creds = commerceCredentials(ref || (project && project.credentialRef));
-      if (creds) {
-        if (!u && isUsableCredential(creds.clientId)) u = creds.clientId;
-        if (!p && isUsableCredential(creds.clientSecret)) p = creds.clientSecret;
-      }
-    }
+  const u = usableBasicPart(user, 2);
+  const p = usableBasicPart(pass, 4);
+  if (!isSlasTokenTarget(target)) return { user: u, pass: p };
+  if (u && p) return { user: u, pass: p };
+  const fromVars = slasPrivatePair(vars.private_client_id, vars.private_client_secret)
+    || slasPrivatePair(vars.private_client_id, vars.client_secret)
+    || slasPrivatePair(vars.username, vars.password);
+  if (fromVars) return fromVars;
+  const creds = commerceCredentials(commerceRef(project));
+  if (creds && isUsableCredential(creds.clientId) && isUsableCredential(creds.clientSecret)) {
+    return { user: creds.clientId, pass: creds.clientSecret };
   }
-  return { user: u, pass: p };
+  return { user: '', pass: '' };
 }
 
 /**

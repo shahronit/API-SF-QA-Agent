@@ -113,6 +113,14 @@ class CommerceCloudConnector {
     }
     if (!form.get('grant_type')) form.set('grant_type', 'client_credentials');
     if (!form.get('channel_id') && this.cfg.siteId) form.set('channel_id', this.cfg.siteId);
+    // Private SLAS clients authenticate with HTTP Basic only. client_id left in the
+    // body (typical of an imported Postman request) makes SLAS return HTTP 401
+    // "No valid credentials were presented" even when Basic is correct.
+    if (opts.privateClient) {
+      form.delete('client_id');
+      form.delete('client_secret');
+      return form;
+    }
     if (!opts.injectClient) return form;
     if (this.creds && this.creds.clientSecret) {
       form.delete('client_id');
@@ -159,10 +167,14 @@ class CommerceCloudConnector {
       if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
     }
     if (isTokenCall && auth !== 'invalid') {
-      const hadAuth = Object.keys(headers).some((h) => h.toLowerCase() === 'authorization' && headers[h]);
-      payload = this.tokenBody(payload, { injectClient: !hadAuth && auth !== 'none' });
+      const authKey = Object.keys(headers).find((h) => h.toLowerCase() === 'authorization');
+      const authVal = authKey ? String(headers[authKey] || '').trim() : '';
+      const hadAuth = Boolean(authVal);
+      const basic = /^basic\s+/i.test(authVal);
+      const willInjectBasic = !hadAuth && auth !== 'none' && this.creds && this.creds.clientSecret;
+      payload = this.tokenBody(payload, { injectClient: !hadAuth && auth !== 'none', privateClient: basic || willInjectBasic });
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
-      if (!hadAuth && auth !== 'none' && this.creds && this.creds.clientSecret) {
+      if (willInjectBasic) {
         headers.Authorization = `Basic ${Buffer.from(`${this.creds.clientId}:${this.creds.clientSecret}`).toString('base64')}`;
       }
     }

@@ -12,11 +12,12 @@
       QA.router.setCrumbs([{ label: 'Test Cases' }]);
       const m = QA.state.meta;
       view.innerHTML = String(h`${C.pageHead('Tests', `API tests for ${p.name}. Tick rows to run a subset, or open a row to edit it.`,
-        h`<button class="btn" data-act="new">${ic('plus')} New test</button><button class="btn primary" data-act="run">${ic('play')} Run selected</button>`)}
-        ${C.pageIntro({ what: 'Every imported, generated or hand-written API test for this project. Imported collection requests are ready to run — they do not wait for generate/approve.', next: 'If this list has tests, tick rows and Run selected. Attach selected rows to a Jira ticket from the bulk bar. Generate from Jira only when there are no tests yet.' })}
+        h`<button class="btn" data-act="new">${ic('plus')} New test</button><button class="btn" data-act="sequence">${ic('list')} Edit sequence</button><button class="btn primary" data-act="run">${ic('play')} Run selected</button>`)}
+        ${C.pageIntro({ what: 'Every imported, generated or hand-written API test for this project. Imported collection requests are ready to run — they do not wait for generate/approve.', next: 'Runs follow test case number order (TC-00001, then TC-00002). Tick rows and Run selected to keep that order, or Edit sequence to change it. Saving a sequence is what Test an API uses after that.' })}
         <div class="card" style="margin-bottom:12px" data-bulk hidden><div class="card-body row wrap" style="gap:10px;padding:10px 14px">
           <b data-selcount></b><span class="spacer"></span>
           <button class="btn sm primary" data-bulk-act="run">${ic('play')} Run selected</button>
+          <button class="btn sm" data-bulk-act="sequence">${ic('list')} Edit sequence</button>
           <button class="btn sm" data-bulk-act="link">${ic('jira')} Attach to ticket</button>
           <select class="select" data-bulk-act="priority" aria-label="Set priority" style="height:28px"><option value="">Set priority…</option>${m.priorities.map((x) => h`<option>${x}</option>`)}</select>
           <select class="select" data-bulk-act="status" aria-label="Set status" style="height:28px"><option value="">Set status…</option>${['ready', 'draft', 'disabled'].map((x) => h`<option>${x}</option>`)}</select>
@@ -25,7 +26,7 @@
 
       const f = ctx.query;
       const list = C.listController(view.querySelector('[data-list]'), {
-        sort: 'seq', dir: 'ASC', selectable: true, q: f.q || '', searchPlaceholder: 'Search id, title, endpoint or story',
+        sort: p.sequenceCustom ? 'seq' : 'id', dir: 'ASC', selectable: true, q: f.q || '', searchPlaceholder: 'Search id, title, endpoint or story',
         filters: { tag: f.tag || '', priority: f.priority || '', testType: f.testType || '', lastResult: f.lastResult || '', apiType: f.apiType || '', status: f.status || '', label: f.label || '', storyKey: f.storyKey || '', scenarioId: f.scenarioId || '' },
         toolbar: (s) => h`${C.chipGroup('priority', m.priorities, (s.filters.priority || '').split(','))}
           ${C.chipGroup('tag', [{ value: 'imported', label: 'Imported' }], (s.filters.tag || '').split(','))}
@@ -40,7 +41,7 @@
         onSelect: (s) => { const b = view.querySelector('[data-bulk]'); b.hidden = !s.selected.size; view.querySelector('[data-selcount]').textContent = `${s.selected.size} selected`; },
         emptyState: (s) => (s.q || Object.values(s.filters).some(Boolean) ? empty({ title: 'No test cases match', text: 'Clear the search or filters. Imported collection tests are listed here without approve.' }) : empty({ icon: 'wand', title: 'No test cases yet', text: 'Import a Postman collection to run tests immediately, or generate from a Jira ticket (that path still needs review and approve).', action: h`<a class="btn primary" href="/automation" data-link>${ic('upload')} Import collection</a><a class="btn" href="/stories" data-link>${ic('jira')} Generate from a story</a>` })),
         columns: [
-          { key: 'id', label: 'Id', sortable: true, render: (r) => h`<span class="mono small">${r.id}</span>` },
+          { key: 'id', label: 'Test case', sortable: true, render: (r) => h`<span class="mono small">${r.id}</span>` },
           { key: 'title', label: 'Test case', sortable: true, render: (r) => h`<div class="cell-title">${r.title}</div><div class="cell-sub">${C.endpoint(r.method, r.endpoint)}</div>` },
           { key: 'storyKey', label: 'Story', sortable: true, render: (r) => h`${r.storyKey ? h`<a href="/stories/${r.storyKey}" data-link class="small">${r.storyKey}</a>` : '–'}${(r.tags || []).includes('imported') ? h` <span class="tag">imported</span>` : ''}` },
           { key: 'testType', label: 'Type', sortable: true, render: (r) => h`<span class="small">${r.testType}</span>` },
@@ -51,9 +52,11 @@
         ],
       });
 
-      on(view, 'click', '[data-act=run]', () => C.runDialog());
+      on(view, 'click', '[data-act=run]', () => (list.state.selected.size ? openSequence(list, [...list.state.selected]) : C.runDialog()));
+      on(view, 'click', '[data-act=sequence]', () => openSequence(list, list.state.selected.size ? [...list.state.selected] : null));
       on(view, 'click', '[data-act=new]', () => openEditor(null, list));
-      on(view, 'click', '[data-bulk-act=run]', (e, el) => C.startRun({ testCaseIds: [...list.state.selected], label: `${list.state.selected.size} selected tests` }, el));
+      on(view, 'click', '[data-bulk-act=run]', () => openSequence(list, [...list.state.selected]));
+      on(view, 'click', '[data-bulk-act=sequence]', () => openSequence(list, [...list.state.selected]));
       on(view, 'change', 'select[data-bulk-act]', async (e, el) => {
         const field = el.dataset.bulkAct; const value = el.value; el.value = '';
         if (!value) return;
@@ -73,6 +76,108 @@
 
   const { modal } = QA.ui;
   const J = (v) => (v === undefined || v === null ? '' : JSON.stringify(v, null, 2));
+  async function loadCases(p) {
+    const items = [];
+    for (let page = 1; page <= 30; page++) {
+      const r = await api.get(`/api/testcases${api.qs({ projectId: p.id, pageSize: 200, page, sort: p.sequenceCustom ? 'seq' : 'id', dir: 'ASC' })}`);
+      items.push(...(r.items || []));
+      if (!r.pages || page >= r.pages) break;
+    }
+    return items;
+  }
+
+  function openSequence(listCtrl, ids) {
+    const p = QA.state.project;
+    let rows = [];
+    let catalog = [];
+    let deps = true;
+    const caseNum = (id) => { const m = String(id || '').match(/(\d+)\s*$/); return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER; };
+    const byCase = (a, b) => caseNum(a.id) - caseNum(b.id) || String(a.id).localeCompare(String(b.id));
+    const byOrder = (a, b) => (p.sequenceCustom ? ((a.seq ?? 0) - (b.seq ?? 0) || byCase(a, b)) : byCase(a, b));
+    const paint = (el) => {
+      const ol = el.querySelector('[data-seq]');
+      const add = el.querySelector('[data-add]');
+      const have = new Set(rows.map((t) => t.id));
+      const choices = catalog.filter((t) => t.status !== 'disabled' && !have.has(t.id)).sort(byCase);
+      ol.innerHTML = String(rows.length
+        ? h`${rows.map((t) => h`<li data-id="${esc(t.id)}">
+            <span class="mono small seq-num">${t.id}</span>
+            <span class="seq-title">${method(t.method)} <b>${t.title}</b><div class="cell-sub mono small">${fmt.shortPath(t.endpoint)}</div></span>
+            <button type="button" class="btn xs" data-move="up" ${rows[0] && rows[0].id === t.id ? 'disabled' : ''}>Up</button>
+            <button type="button" class="btn xs" data-move="down" ${rows[rows.length - 1] && rows[rows.length - 1].id === t.id ? 'disabled' : ''}>Down</button>
+            <button type="button" class="btn xs" data-remove>Remove</button>
+          </li>`)}`
+        : h`<li class="small muted">No cases in this sequence yet. Add one above.</li>`);
+      add.innerHTML = String(h`<option value="">Add a test case…</option>${choices.map((t) => h`<option value="${t.id}">${t.id} · ${t.title}</option>`)}`);
+      for (const btn of el.querySelectorAll('[data-save], [data-go]')) btn.disabled = !rows.length;
+    };
+    modal({
+      title: 'Run sequence',
+      size: 'wide',
+      subtitle: `${p.name}. ${p.sequenceCustom ? 'This project has a saved sequence.' : 'Default order is the test case number.'} Save a change so Test an API uses it.`,
+      body: h`<div class="stack">
+        <p class="small muted">Cases start in test case number order, such as TC-00001 then TC-00002. Move, add, or remove them for this run. A setup call that is not in this list still runs just before the first case that needs a value it returns. Saving makes this the project sequence; cases you leave out stay after it.</p>
+        <label class="check-row"><input type="checkbox" name="deps" checked> Include setup calls that are missing from this list</label>
+        <select class="select" data-add aria-label="Add a test case"><option value="">Loading…</option></select>
+        <ol class="seq-list" data-seq></ol>
+      </div>`,
+      foot: h`<button class="btn" data-close>Cancel</button><button class="btn" data-save disabled>Save as project sequence</button><button class="btn primary" data-go disabled>${ic('play')} Run this order</button>`,
+      onMount(el, close) {
+        on(el, 'click', '[data-move]', (e, btn) => {
+          const id = btn.closest('[data-id]').dataset.id;
+          const i = rows.findIndex((t) => t.id === id);
+          const j = btn.dataset.move === 'up' ? i - 1 : i + 1;
+          if (i < 0 || j < 0 || j >= rows.length) return;
+          const [item] = rows.splice(i, 1);
+          rows.splice(j, 0, item);
+          paint(el);
+        });
+        on(el, 'click', '[data-remove]', (e, btn) => {
+          rows = rows.filter((t) => t.id !== btn.closest('[data-id]').dataset.id);
+          paint(el);
+        });
+        on(el, 'change', '[data-add]', (e, sel) => {
+          const t = catalog.find((x) => x.id === sel.value);
+          sel.value = '';
+          if (!t || rows.some((r) => r.id === t.id)) return;
+          rows.push(t);
+          paint(el);
+        });
+        on(el, 'change', '[name=deps]', (e, box) => { deps = box.checked; });
+        el.querySelector('[data-save]').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+          if (!rows.length) { toast('Add at least one test case.', 'warn'); return; }
+          try {
+            const r = await api.post(`/api/testcases/reorder?projectId=${encodeURIComponent(p.id)}`, { ids: rows.map((t) => t.id) });
+            toast(`Project sequence saved. Test an API follows these ${rows.length} case(s), then the other ${Math.max(0, r.updated - rows.length)}.`, 'ok');
+            p.sequenceCustom = 1;
+            if (QA.state.project && QA.state.project.id === p.id) QA.state.project.sequenceCustom = 1;
+            if (listCtrl && listCtrl.state) { listCtrl.state.sort = 'seq'; listCtrl.state.dir = 'ASC'; }
+            if (listCtrl) listCtrl.reload();
+          } catch (err) { toastError(err, 'Sequence not saved'); }
+        }));
+        el.querySelector('[data-go]').addEventListener('click', async (e) => {
+          if (!rows.length) { toast('Add at least one test case.', 'warn'); return; }
+          const order = rows.map((t) => t.id);
+          const run = await C.startRun({
+            testCaseIds: order,
+            order,
+            resolveDependencies: deps,
+            includeDrafts: rows.some((t) => t.status === 'draft'),
+            label: `${order.length} in sequence`,
+          }, e.currentTarget);
+          if (run) close();
+        });
+        loadCases(p).then((items) => {
+          catalog = items;
+          const usable = catalog.filter((t) => t.status !== 'disabled');
+          const wanted = ids && ids.length ? new Set(ids) : null;
+          rows = (wanted ? usable.filter((t) => wanted.has(t.id)) : usable.filter((t) => t.status !== 'draft')).sort(byOrder);
+          paint(el);
+        }).catch((err) => { el.querySelector('[data-seq]').innerHTML = String(errorBox(err)); });
+      },
+    });
+  }
+
   function linkSelected(list, p) {
     const ids = [...list.state.selected];
     if (!ids.length) { toast('Select at least one test case.', 'warn'); return; }
@@ -151,6 +256,7 @@
           <label class="field"><span>Test type</span><select class="select" name="testType">${m.testTypes.map((x) => h`<option ${t.testType === x ? 'selected' : ''}>${x}</option>`)}</select></label>
           <label class="field"><span>Priority</span><select class="select" name="priority">${!id ? h`<option value="">Calculate automatically</option>` : ''}${m.priorities.map((x) => h`<option ${t.priority === x ? 'selected' : ''}>${x}</option>`)}</select></label>
           <label class="field"><span>Status</span><select class="select" name="status">${['ready', 'draft', 'disabled'].map((x) => h`<option ${t.status === x ? 'selected' : ''}>${x}</option>`)}</select></label>
+          <label class="field"><span>Sequence</span><input class="input" type="number" name="seq" min="0" step="1" value="${t.seq ?? ''}"><small>Runs follow the test case number until you save a sequence. After that, a lower number here runs earlier.</small></label>
           <label class="field"><span>Provenance</span><select class="select" name="label">${['ASSUMED', 'RECOMMENDED', 'VERIFIED'].map((x) => h`<option ${t.label === x ? 'selected' : ''}>${x}</option>`)}</select><small>VERIFIED requires confirming metadata against a live org.</small></label>
           <label class="field"><span>Story key</span><input class="input mono" name="storyKey" value="${t.storyKey || ''}"></label>
           <label class="field"><span>Salesforce object</span><input class="input mono" name="object" value="${t.object || ''}"></label>
@@ -204,6 +310,11 @@
       };
       if (form.elements.bodyRaw) b.bodyRaw = v('bodyRaw');
       if (v('priority')) b.priority = v('priority');
+      if (v('seq') !== undefined && String(v('seq')).trim() !== '') {
+        const n = Number(v('seq'));
+        if (!Number.isFinite(n)) throw Object.assign(new Error('Sequence must be a number.'), { info: {} });
+        b.seq = n;
+      }
       if (!b.title) throw Object.assign(new Error('Title is required.'), { info: {} });
       return b;
     };

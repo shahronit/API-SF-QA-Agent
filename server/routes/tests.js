@@ -3,6 +3,7 @@
 const { route, HttpError, required } = require('../http');
 const { repo, all, get, now, audit, nextId } = require('../db');
 const { prioritise } = require('../engine/priority');
+const { caseNumber, compareRunOrder } = require('../engine/run-order');
 const postman = require('../engine/postman');
 const { projectFrom, getProject, paginate, inFilter, likeFilter, dateRange } = require('./util');
 
@@ -93,7 +94,7 @@ route('GET', '/api/testcases', (ctx) => {
   dateRange(where, params, 'lastRunAt', ctx.query.from, ctx.query.to);
   likeFilter(where, params, ['id', 'title', 'endpoint', 'storyKey'], ctx.query.q);
   const columns = 'id, projectId, scenarioId, storyKey, seq, title, apiType, method, endpoint, auth, testType, priority, status, label, tags, object, lastRunAt, lastResult, lastResponseMs, automated';
-  const page = paginate('test_cases', ctx, { where, params, columns, sortable: ['seq', 'id', 'title', 'priority', 'testType', 'method', 'status', 'lastRunAt', 'lastResult', 'storyKey'], defaultSort: 'seq', defaultDir: 'ASC' });
+  const page = paginate('test_cases', ctx, { where, params, columns, sortable: ['seq', 'id', 'title', 'priority', 'testType', 'method', 'status', 'lastRunAt', 'lastResult', 'storyKey'], defaultSort: 'id', defaultDir: 'ASC' });
   page.items = page.items.map((t) => ({ ...t, tags: typeof t.tags === 'string' ? JSON.parse(t.tags || '[]') : t.tags || [] }));
   return page;
 });
@@ -115,7 +116,11 @@ route('POST', '/api/testcases', (ctx) => {
   const t = { id, projectId: p.id, createdAt: now(), updatedAt: now(), status: 'ready', label: 'ASSUMED', auth: 'default', apiType: 'REST', assertions: [{ type: 'status', op: 'lt', expected: 400 }], extract: [], headers: {}, query: {}, tags: [], automated: 1 };
   for (const k of EDITABLE) if (b[k] !== undefined) t[k] = b[k];
   t.method = String(t.method).toUpperCase();
-  if (!t.seq) t.seq = (get('SELECT MAX(seq) AS m FROM test_cases WHERE projectId = $p', { p: p.id }).m || 0) + 10;
+  if (!t.seq) {
+    t.seq = p.sequenceCustom
+      ? (get('SELECT MAX(seq) AS m FROM test_cases WHERE projectId = $p', { p: p.id }).m || 0) + 10
+      : caseNumber(id);
+  }
   if (!t.priority) {
     const story = t.storyKey ? repo.one('stories', 'projectId = $p AND key = $k', { p: p.id, k: t.storyKey }) : null;
     const pr = prioritise(t, { project: p, story: story || {} });
@@ -146,7 +151,9 @@ route('POST', '/api/testcases/:id/duplicate', (ctx) => {
   const t = repo.get('test_cases', ctx.params.id);
   if (!t) throw new HttpError(404, `Test case ${ctx.params.id} not found.`);
   const id = nextId('TC', 5);
-  const copy = { ...t, id, title: `${t.title} (copy)`, seq: t.seq + 1, lastRunAt: null, lastResult: null, lastResponseMs: null, createdAt: now(), updatedAt: now() };
+  const project = repo.get('projects', t.projectId);
+  const seq = project && project.sequenceCustom ? t.seq + 1 : caseNumber(id);
+  const copy = { ...t, id, title: `${t.title} (copy)`, seq, lastRunAt: null, lastResult: null, lastResponseMs: null, createdAt: now(), updatedAt: now() };
   repo.insert('test_cases', copy);
   audit('tests', 'testcase.duplicated', { user: ctx.user, projectId: t.projectId, detail: { from: t.id, id } });
   return repo.get('test_cases', id);
@@ -187,6 +194,29 @@ function applyStoryKey(p, ids, storyKey, user) {
   audit('tests', key ? 'testcase.linked-story' : 'testcase.unlinked-story', { user, projectId: p.id, detail: { count: linked.length, storyKey: key, ids: linked } });
   return { updated: linked.length, storyKey: key, ids: linked };
 }
+
+route('POST', '/api/testcases/reorder', (ctx) => {
+  const p = projectFrom(ctx);
+  const head = [];
+  const seen = new Set();
+  for (const raw of ctx.body.ids || []) {
+    const id = String(raw);
+    if (seen.has(id)) continue;
+    const t = repo.get('test_cases', id);
+    if (!t || t.projectId !== p.id) continue;
+    seen.add(id);
+    head.push(t.id);
+  }
+  if (!head.length) {
+    throw new HttpError(400, 'Provide the test cases in the order they should run.', { action: 'Add at least one test case from this project.' });
+  }
+  const rest = repo.find('test_cases', 'projectId = $p', { p: p.id }).filter((t) => !seen.has(t.id)).sort((a, b) => compareRunOrder(a, b, p.sequenceCustom)).map((t) => t.id);
+  const ordered = head.concat(rest);
+  ordered.forEach((id, i) => repo.update('test_cases', id, { seq: (i + 1) * 10, updatedAt: now() }));
+  repo.update('projects', p.id, { sequenceCustom: 1, updatedAt: now() });
+  audit('tests', 'testcase.reordered', { user: ctx.user, projectId: p.id, detail: { count: ordered.length, head } });
+  return { updated: ordered.length, ids: head };
+});
 
 route('POST', '/api/testcases/bulk', (ctx) => {
   const p = projectFrom(ctx);

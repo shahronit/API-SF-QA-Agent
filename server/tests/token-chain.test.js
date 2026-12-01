@@ -88,6 +88,71 @@ test('captured access_token from Get Access Token is sent on the next SCAPI call
   assert.equal(sent[1].auth, 'none');
 });
 
+test('a SLAS guest-token run uses the private client pair and drops client_id, ignoring a captured bearer', async () => {
+  const { CommerceCloudConnector } = require('../connectors/commerce-cloud');
+  process.env.SFCC_RUNSLAS_CLIENT_ID = 'private-from-dotenv-id';
+  process.env.SFCC_RUNSLAS_CLIENT_SECRET = 'private-from-dotenv-secret';
+  const prev = global.fetch;
+  const calls = [];
+  global.fetch = async (url, opts) => {
+    calls.push({ url: String(url), authorization: opts.headers.Authorization || opts.headers.authorization, body: String(opts.body || '') });
+    return {
+      ok: true, status: 200, statusText: 'OK',
+      text: async () => '{"access_token":"guest-token-from-slas","token_type":"Bearer"}',
+      headers: { forEach() {} },
+    };
+  };
+  try {
+    const project = {
+      id: 'p-run-slas', mode: 'live', credentialRef: 'RUNSLAS', environment: 'QA', apiVersion: '62.0',
+      integrationConfig: { orgKind: 'sfcc-b2c', commerce: { enabled: true, shortCode: 'abc', orgId: 'f_ecom_x', siteId: 'PCL', credentialRef: 'RUNSLAS' } },
+    };
+    const tc = {
+      id: 'TC-SLAS', status: 'ready', title: 'SLAS - Private Client - Guest - Access Token',
+      method: 'POST', apiType: 'SCAPI', auth: 'default', tags: ['imported'],
+      endpoint: 'https://{{shortCode}}.api.commercecloud.salesforce.com/shopper/auth/v1/organizations/{{organizationId}}/oauth2/token',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      assertions: [{ type: 'status', op: 'eq', expected: 200 }],
+      extra: {
+        bodyMode: 'urlencoded',
+        urlencoded: [
+          { key: 'grant_type', value: 'client_credentials' },
+          { key: 'client_id', value: '{{client_id}}' },
+          { key: 'channel_id', value: 'PCL' },
+        ],
+        auth: { type: 'basic', username: '{{private_client_id}}', password: '{{private_client_secret}}' },
+      },
+    };
+    const result = await executeOne({
+      tc,
+      base: { id: 'r-slas', runId: 'EX-SLAS', projectId: project.id, testCaseId: tc.id, seq: 1, title: tc.title, method: tc.method, endpoint: tc.endpoint },
+      sf: new CommerceCloudConnector(project),
+      project,
+      vars: {
+        shortCode: 'abc', organizationId: 'f_ecom_x', organization_id: 'f_ecom_x',
+        private_client_id: 'Private client when client was created in SLAS',
+        private_client_secret: 'The private client secret from SLAS admin',
+        client_id: 'public-client-should-not-be-basic-user',
+        access_token: 'stale-shopper-token',
+        accessToken: 'salesforce-core-token',
+      },
+      varSource: {}, run: { id: 'EX-SLAS', options: {} }, created: [], contractCache: {},
+    });
+    assert.equal(result.status, 'passed', result.error && result.error.title);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].authorization, `Basic ${Buffer.from('private-from-dotenv-id:private-from-dotenv-secret').toString('base64')}`);
+    assert.doesNotMatch(calls[0].authorization, /Bearer|stale-shopper|salesforce-core/);
+    assert.match(calls[0].body, /grant_type=client_credentials/);
+    assert.match(calls[0].body, /channel_id=PCL/);
+    assert.doesNotMatch(calls[0].body, /client_id=/);
+    assert.match(calls[0].url, /\/shopper\/auth\/v1\/organizations\/f_ecom_x\/oauth2\/token/);
+  } finally {
+    global.fetch = prev;
+    delete process.env.SFCC_RUNSLAS_CLIENT_ID;
+    delete process.env.SFCC_RUNSLAS_CLIENT_SECRET;
+  }
+});
+
 test('commerce connector keeps an Authorization header already set on the request', async () => {
   const { CommerceCloudConnector } = require('../connectors/commerce-cloud');
   const calls = [];
