@@ -1,166 +1,135 @@
 # API Testing Workflow Guide
 
-## The Main Workflow
-
-This application guides you through a simple, linear workflow:
+## Main path
 
 ```
-1. Add Stories              2. Generate Tests           3. Run Tests           4. Review & Fix
-┌─────────────────┐       ┌──────────────────┐       ┌─────────────┐       ┌──────────────┐
-│ Stories & Tests │  ──→  │ AI generates     │  ──→  │ Execute in  │  ──→  │ Click a      │
-│ (Jira sync)     │       │ test cases       │       │ background  │       │ failed test  │
-└─────────────────┘       │ for your review  │       └─────────────┘       │ to create    │
-                          └──────────────────┘                             │ a Jira issue │
-                                                                            └──────────────┘
+Connect → Create tests → Run → Report
 ```
 
-## Navigation Guide
+Day-to-day you mostly use two screens:
 
-The sidebar organizes features by your workflow:
+1. **Test an API** — type a sentence, Jira key, or share a file; tests are saved and can run immediately.
+2. **Connections** — org, Jira, HTTP/Postman, environment variables, runners.
 
-### **Core Workflow** (Start here)
-- **Dashboard** — See overall quality and recent runs
-- **Stories & Tests** — Add stories and generate API tests
-- **Test Runs** — Execute tests and watch progress
-- **Defects** — Review failed tests and create Jira issues
+## Navigation
 
-### **Testing** (Additional tools)
-- **Test Cases** — Browse and edit individual test cases
-- **API Explorer** — Manually test an endpoint
-- **API Contracts** — Upload OpenAPI specs for validation
+### Primary
 
-### **Resources** (Setup)
-- **Test Data** — Create test payloads
-- **CI/CD** — Export tests for your pipeline
-- **Projects** — Configure Salesforce org and Jira connections
+| Page | Purpose |
+| --- | --- |
+| **Test an API** | One sentence, Jira key, or file → create/run tests |
+| **Connections** | Salesforce / SFCC, Jira, Postman / HTTP, CLI generators, environment file |
 
-### **Insights** (Analysis)
-- **Reports** — Download PDF/Excel execution reports
-- **Traceability** — See which stories are covered
-- **AI Assistant** — Chat in plain language: ask broad questions ("Discover all APIs related to Contact"), or describe a one-off scenario ("Test creating a Contact without a LastName") and it builds, runs and reports on that exact test immediately
-- **Audit Log** — See who did what and when
+### Advanced
 
-## Quick Start
+| Page | Purpose |
+| --- | --- |
+| **Dashboard** | Quality KPIs and recent runs |
+| **Jira tickets** | Sync stories, generate proposals, review classification |
+| **Tests** | Browse, edit, reorder (Edit sequence), run selected, export |
+| **Run tests** | Start runs, live activity, results, failure analysis |
+| **Defects** | Defects linked from failed results |
+| **Reports** | Download PDF / Excel / CSV / HTML for a run |
+| **Try an API** | Manual request (same connectors as the runner) |
+| **HTTP / Postman** | Collections, import, Newman / Playwright downloads |
+| **Traceability** | Story → test → execution → defect |
+| **Ask the assistant** | Natural-language commands and ad hoc scenarios |
+| **Audit log** | Who did what |
+| **Projects** / **New project** | Multi-project workspace |
+| **How QA works** | Four-stage checklist for the current project |
 
-1. **Open the Dashboard** (home page)
-   - Shows quality metrics and latest run
-   - Has a quick workflow guide if you're just starting
+## Quick start
 
-2. **Go to Stories & Tests**
-   - Sync stories from Jira, or add them manually
-   - Each story shows whether it likely **needs API testing** (a quick heuristic read, not a hard rule) — use it to skip UI-only or documentation tickets, not as the final word
-   - Click "Generate" on a story to create API tests
+1. Open **Connections** (or **New project**) and set Salesforce or Commerce Cloud, optional Jira, and import a Postman environment if you have one.
+2. On **Test an API**, import a collection or type e.g. `Test everything` / `GET /services/data/v62.0/limits`.
+3. Open **Run tests** (or let Test an API start a run) and watch live activity.
+4. On a **failed** result: **Preview Jira defect** → review → **Create Jira defect** (only with confirm; Jira must be configured).
 
-3. **Review the Generated Tests**
-   - A modal shows all proposed tests
-   - Check the ones you want to keep
-   - Click "Approve"
+## Creating tests
 
-4. **Run the Tests**
-   - Click "Test Runs" in the sidebar
-   - Click "Start new run" to execute
-   - Watch the progress in real-time
+### Import Postman (fastest)
 
-5. **Review Results**
-   - Click on a failed test to see details
-   - Click "Preview Jira defect"
-   - Review the masked summary
-   - Click "Create Jira defect" to open an issue
+- Share a collection on **Test an API**, or use **HTTP / Postman**.
+- Imported requests become **ready** test cases — no generate/approve step.
+- Import the matching environment on Connections so `{{siteId}}`, SLAS clients, etc. resolve during runs.
 
-## Key Concepts
+### Generate from Jira
 
-### **Provenance Labels**
-Every test case has a label showing where it came from:
-- **VERIFIED** — Metadata from a live Salesforce org
-- **ASSUMED** — Generated from heuristics (demo mode)
-- **RECOMMENDED** — AI suggestion for additional coverage
+1. **Jira tickets** → Sync (or sync-and-generate).
+2. Generate for a story (optional integration docs on the project).
+3. Review the proposal → **Approve** (never auto-approved).
+4. Optionally post a coverage comment to Jira (`postToJira`).
 
-### **Production Safety**
-If testing Production:
-- You must confirm any write operations
-- DELETE requires a second confirmation
-- Test data is never created or deleted automatically
-- Run in "read-only" mode for smoke tests
+### One-off scenario
 
-### **Secrets are Always Masked**
-- Tokens, passwords, and IDs are masked in reports
-- Authorization headers are never stored
-- Salesforce session IDs are redacted
-- Jira credentials stay in environment variables
+- **Test an API** or **Ask the assistant**: e.g. `Test creating a Contact without a LastName`.
+- Saved as ready ASSUMED tests; production writes still need confirmation.
 
-### **Ticket Classification**
-- Every story is automatically checked for whether it plausibly needs API testing at all (API/webhook/integration language vs. pure UI/copy/documentation language)
-- It's a heuristic suggestion labelled **ASSUMED**, shown as a badge on the story list and a callout on the generated proposal — it never blocks Generate, and in the Agent console an "Analyze" request on a low-relevance story explains why and offers "Analyze anyway"
-- When in doubt, it defaults to assuming testing is needed rather than silently skipping a story
+## Running tests
 
-### **Ad Hoc Scenario Testing**
-- The AI Assistant chat can build and run a single test from one sentence — no story, generation or approval step required
-- It parses the sentence for the object, the condition (missing/invalid field, boundary, picklist, auth, not-found, etc.) and builds one HTTP call with assertions
-- The test still goes through the same production-safety confirmation, priority scoring and masking as everything else, and is saved as a normal test case (tagged `chat-generated`) so it shows up in Test Cases for reuse
+1. **Run tests** → Start a run (or Run selected on **Tests**).
+2. Choose executor: **platform** (default), Postman MCP, or Playwright MCP.
+3. Empty filters run every ready test in **test case number order** (`TC-00005` before `TC-00012`). A saved sequence from **Tests → Edit sequence** overrides that.
+4. Upstream tests that produce required `{{variables}}` are included when dependency resolution is on.
+5. Optional: post a pass/fail **comment** on the Jira story after the run — that is not a defect.
 
-## Common Tasks
+## Defects from failures
 
-### Generate Tests from a Story
-1. Go to **Stories & Tests**
-2. Find a story
-3. Click the **Generate** button
-4. Review the proposal
-5. Click **Approve**
+1. Open the run → Results or Failure analysis.
+2. On a **failed** row (not blocked): **Preview Jira defect**.
+3. Review the masked draft; click **Create Jira defect** (`confirmed: true`).
+4. The defect key is stored on the result and can link to the story.
 
-### Execute a Specific Set of Tests
-1. Go to **Test Cases**
-2. Use filters to find your tests
-3. Select them (click checkboxes)
-4. Click **Run selected**
+Blocked results usually need configuration (missing secret, env var, connection) — fix and re-run rather than filing a defect.
 
-### Create a Jira Defect from a Failed Test
-1. Go to **Test Runs**
-2. Open a run
-3. Click a **failed test**
-4. Click **Preview Jira defect**
-5. Review the masked summary
-6. Click **Create Jira defect**
+## Key concepts
 
-### Test a One-Off Scenario Without Writing a Story
-1. Go to **AI Assistant**
-2. Type a plain-language scenario, e.g. "Check what happens with an invalid email on Contact" or "Test deleting a non-existent Case"
-3. Confirm the production-write prompt if the current project is Production
-4. Read the inline result (status, response time, assertions) or click **View full request/response** for the masked details
-5. Find it later in **Test Cases**, tagged `chat-generated`
+### Provenance labels
 
-### Export Tests for CI/CD
-1. Go to **CI/CD**
-2. Select filters (priority, environment, etc.)
-3. Click **Export collection**
-4. Save to your repo
-5. Follow the README in `api-tests/`
+- **VERIFIED** — live org describe / live check  
+- **ASSUMED** — import, heuristics, demo, CLI, chat  
+- **RECOMMENDED** — AI extras  
+
+### Environments and SFCC
+
+- Active Postman environment under Connections fills `{{var}}` during runs and Try an API.
+- Commerce site names like `PCL` stay as `{{siteId}}`; aliases cover `HOST`/`host`, `short_code`/`shortCode`, `version_2`, `pcl-client-id-sandbox`, `api-gw-host`.
+- Private-client SLAS guest tokens need a real client id **and secret** (`private_client_*` or `SFCC_<PREFIX>_CLIENT_*`). Description text from Postman is ignored.
+
+### Production safety
+
+- Confirm writes; confirm DELETE again; no automatic cleanup in Production.
+- Secrets are masked in UI, reports, and defect drafts.
+
+### Ticket classification
+
+- Stories get an advisory **needs API testing?** badge (ASSUMED). It never blocks Generate; the assistant can offer “Analyze anyway”.
+
+## Common tasks
+
+| Task | Where |
+| --- | --- |
+| Import collection / env | Test an API or HTTP / Postman + Connections |
+| Generate from story | Jira tickets → Generate → Approve |
+| Reorder suite | Tests → Edit sequence |
+| Run P0/P1 only | Run dialog filters |
+| Manual call | Try an API |
+| Raise defect | Run result → Preview → Create |
+| CI export | HTTP / Postman or `api-tests/` scripts |
+| Compare runs / gate | `/api/runs/:id/compare`, `/api/runs/:id/gate` |
 
 ## Troubleshooting
 
-### No Salesforce Connection?
-You'll see a yellow banner: *"Salesforce MCP is unavailable. API test design and automation generation are available, but live Salesforce validation is disabled."*
+| Symptom | What to do |
+| --- | --- |
+| Salesforce MCP unavailable banner | Design still works; connect org OAuth/CLI for live validation |
+| `{{siteId}}` / `{{HOST}}` blocked | Ensure environment is active; aliases fill from Connections — re-run after setting vars |
+| SLAS private client secret missing | Set real `private_client_secret` or `SFCC_<PREFIX>_CLIENT_SECRET`, restart |
+| Production read-only | Expected — confirm writes or use a non-prod project |
+| Defect create disabled | Configure Jira URL, project key, and `JIRA_EMAIL` / `JIRA_API_TOKEN` |
 
-**Solution:** Add environment variables for your Salesforce org. See `.env.example`.
+## Keyboard shortcuts
 
-### Production Project is Read-Only?
-**That's correct.** Production is intentionally read-only. To test writes:
-- Create a non-production project (QA, SIT, etc.)
-- Or explicitly confirm the write operation
-
-### Test Not Running?
-Check the **Audit Log** (Analyze → Audit log) to see errors or configuration issues.
-
-## Tips & Tricks
-
-- **Use filters** on Test Cases to find what you need
-- **Search globally** with **⌘K** (or **/** on your keyboard)
-- **Theme toggle** in the top-right corner (dark/light mode)
-- **Notifications** bell shows run completions and defect updates
-- **Traceability** page shows which stories are fully tested
-
-## Keyboard Shortcuts
-
-- **⌘K** or **/** — Open search palette
-- **Tab** — Navigate between sections
-- **Enter** — Confirm modals and dialogs
-- **Escape** — Close modals and drawers
+- **⌘K** or **/** — Command palette  
+- **Escape** — Close modals  
+- **Enter** — Confirm dialogs  

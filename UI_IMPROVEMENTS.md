@@ -1,104 +1,49 @@
-# UI/UX Improvements - Workflow Clarity
+# UI structure (current)
 
-## Overview
-Simplified navigation and made the primary workflow (Story → Generate → Execute → Defects) more obvious through clearer labeling, reorganized navigation, and visual guidance.
+The product UI prioritises two everyday actions. Historical “sidebar regrouping” notes below are superseded by this layout.
 
-## Key Changes
+## Primary navigation
 
-### 1. **Simplified Navigation**
-The sidebar now groups features by workflow stage instead of technical separation:
+| Route | Label | Role |
+| --- | --- | --- |
+| `/` | **Test an API** | Sentence, Jira key, or file → create and optionally run tests |
+| `/projects/:id?tab=connection` | **Connections** | Org, Jira, HTTP/Postman, SFCC, environment file, CLI logins |
 
-- **Core Workflow** (main path)
-  - Dashboard
-  - Stories & Tests
-  - Test Runs
-  - Defects
-  
-- **Testing** (supporting features)
-  - Test Cases
-  - API Explorer
-  - API Contracts
-  
-- **Resources** (setup & configuration)
-  - Test Data
-  - CI/CD
-  - Projects
-  
-- **Insights** (reporting & analysis)
-  - Reports
-  - Traceability
-  - AI Assistant
-  - Audit Log
+## Advanced navigation
 
-### 2. **Clearer Page Titles & Descriptions**
-Each page now clearly states its purpose in the workflow:
+Pinned open while you are on an Advanced page (or when you expand Advanced):
 
-| Page | Before | After |
-|------|--------|-------|
-| Stories | "Jira stories" | **Stories & Test Generation** — "Select a story to generate API tests." |
-| Test Cases | "Test cases" | **Test Cases** — "Browse, edit, and execute API tests." |
-| Execution | "Test execution" | **Test Runs** — "Watch your test executions." |
-| Defects | Complex workflow | **Defects** — "Click a result in an execution to create a defect." |
+| Route | Label |
+| --- | --- |
+| `/dashboard` | Dashboard |
+| `/stories` | Jira tickets |
+| `/testcases` | Tests (includes Edit sequence) |
+| `/execution` | Run tests |
+| `/defects` | Defects |
+| `/reports` | Reports |
+| `/explorer` | Try an API |
+| `/automation` | HTTP / Postman |
+| `/traceability` | Traceability |
+| `/agent` | Ask the assistant |
+| `/logs` | Audit log |
+| `/projects` | All projects |
+| `/projects/new` | New project |
+| `/workflow` | How QA works (Connect → Create → Run → Report) |
 
-### 3. **Onboarding Guidance**
-The empty dashboard now shows a step-by-step workflow guide:
-```
-Get started with API testing
-[1. Add stories] [2. Generate tests (primary)] [3. Run tests]
-```
+## Key UX behaviours
 
-### 4. **Simplified Callouts**
-The defects page now shows the workflow as a simple linear process:
-- **Before:** "Workflow: failure detected → analysed → draft generated → you review the preview → you click Create → linked to the story → key stored on the result"
-- **After:** "Test fails → you review → you preview draft → you click Create → linked to story"
+- **Imported Postman tests** appear on Tests as ready — no approve step.  
+- **Story-generated suites** still require proposal review and approve.  
+- **Run order** defaults to test case number; custom order via Tests → Edit sequence (`POST /api/testcases/reorder`).  
+- **Failed results** offer Preview Jira defect → Create (explicit confirm). Blocked results point at configuration.  
+- **Connections → Environment** shows Set / Empty / Description text for Postman vars; private values are hidden.  
+- **Live activity** on a run streams pass / fail / blocked / skipped over SSE.  
+- Theme toggle and ⌘K / `/` command palette remain global.
 
-### 5. **Visual Hierarchy Improvements**
-New CSS rules for clarity:
-- Stronger callout styling with left border accent
-- Clearer distinction between success, info, and error states
-- Simplified form layouts
-- Better spacing and padding
+## Implementation anchors
 
-## Benefits
-
-✅ **Easier Onboarding** — New users immediately see the expected workflow
-✅ **Reduced Cognitive Load** — Navigation groups features by task, not technical category
-✅ **Clearer Purpose** — Each page title explains what to do, not just what it's called
-✅ **Guided Workflow** — Primary path (Story → Generate → Execute → Defects) is obvious
-✅ **Better Visual Design** — Improved callouts and guidance elements
-
-## Implementation Details
-
-### Files Modified
-1. **public/js/app.js** — Navigation structure reorganized
-2. **public/js/pages/dashboard.js** — Added onboarding workflow guide
-3. **public/js/pages/stories.js** — Improved title and description
-4. **public/js/pages/testcases.js** — Simplified title and action buttons
-5. **public/js/pages/execution.js** — Clarified run history purpose
-6. **public/js/pages/defects.js** — Simplified workflow explanation
-7. **public/css/app.css** — New callout and workflow styling
-
-### Navigation Grouping Logic
-The new navigation uses four logical sections:
-1. **Core Workflow** — The main user journey
-2. **Testing** — Direct testing tools
-3. **Resources** — Configuration and setup
-4. **Insights** — Reporting and analysis
-
-This groups features by their role in the user's workflow rather than their technical category.
-
-## Testing the Changes
-
-1. Start the application: `npm start`
-2. Visit the Dashboard (/) to see the onboarding workflow guide
-3. Click "Stories & Tests" to see the simplified workflow language
-4. Run tests and visit "Defects" to see the simplified defect workflow
-5. Review the sidebar to confirm navigation is organized by task
-
-## Future Enhancements
-
-Consider adding:
-- **Interactive walkthrough** — On first login, highlight the key workflow steps
-- **Context-sensitive help** — Tooltips and guidance on each page
-- **Quick start templates** — Pre-configured demo projects
-- **Workflow status indicator** — Show which step the user is in
+- Nav: `public/js/app.js` (`mainItems`, `ADVANCED`)  
+- Home / Test an API: `public/js/pages/home.js` + `server/routes/simple-test.js`  
+- Run UI: `public/js/pages/execution.js`  
+- Defect preview: `public/js/core/components.js` (`defectPreview`)  
+- Try an API / lab: `public/js/pages/explorer.js`, `http-client.js`, `server/routes/http-lab.js`  

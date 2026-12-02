@@ -1,6 +1,6 @@
 # REST API reference
 
-Base URL `http://127.0.0.1:4317`. All responses are JSON and pass through the masking layer. Requests that change state must send `Content-Type: application/json` (CSRF guard). Errors always have the shape:
+Base URL `http://127.0.0.1:4317` (or `http://127.0.0.1:$PORT` from `.env`). All responses are JSON and pass through the masking layer. Requests that change state must send `Content-Type: application/json` (CSRF guard). Errors always have the shape:
 
 ```json
 { "error": "What happened", "status": 409, "cause": "Possible cause", "evidence": ["…"], "action": "Recommended action", "code": "OPTIONAL_CODE" }
@@ -44,7 +44,10 @@ List endpoints accept `page`, `pageSize` (≤ 200), `sort`, `dir` (`ASC|DESC`) a
 | POST | `/api/stories/sync-and-generate` | Sync from Jira then propose API test scripts for tickets that need coverage (`{ jql?, onlyNeedingApi? }`). Returns `{ synced, selected, skipped, proposals, errors }` — nothing is approved until review |
 | POST | `/api/stories` | Add a story manually |
 | GET | `/api/stories/:key` | Story with scenarios, tests, defects, proposals (`refresh=true` re-reads Jira) |
-| POST | `/api/generate` | `{ storyKey }` → proposal with analysis (including `classification`) and scenarios. Generation always proceeds regardless of classification; nothing is saved as tests yet |
+| POST | `/api/generate` | `{ storyKey?, inputSource?: "jira"\|"docs"\|"jira+docs", docIds? }` → proposal with analysis (`classification`, `generator`, `inputSource`, `traceability`). Story suites are not saved as tests until approve |
+| POST | `/api/stories/plan-from-docs` | Propose tests from context docs (optional `storyKey`) |
+| POST | `/api/stories/:key/link-tests` | Attach existing test cases to a story |
+| DELETE | `/api/stories/:key/tests` | Remove tests linked to a story (`projectId` required) |
 | GET | `/api/proposals`, `/api/proposals/:id` | Proposal history / detail |
 | POST | `/api/proposals/:id/approve` | `{ selected?: {scenarioIndex: [testIndex]}, postToJira?: boolean }`. Jira is changed only when `postToJira` is true |
 | POST | `/api/proposals/:id/reject` | Reject a proposal |
@@ -62,6 +65,7 @@ List endpoints accept `page`, `pageSize` (≤ 200), `sort`, `dir` (`ASC|DESC`) a
 | GET/PUT/DELETE | `/api/testcases/:id` | Read (with history and defects), update, delete. Setting `label: VERIFIED` requires `confirmVerified: true` |
 | POST | `/api/testcases/:id/duplicate` | Copy a test case |
 | POST | `/api/testcases/bulk` | `{ ids, priority?, status?, testType?, delete? }` |
+| POST | `/api/testcases/reorder` | `{ ids: string[] }` — persist custom run order (`sequenceCustom` on the project) |
 | POST | `/api/testcases/:id/automate` | Postman item and Newman / Node commands for one test |
 | GET | `/api/insights` | Endpoints above a failure-rate threshold (`failureRate`), duplicates, coverage gaps |
 
@@ -69,7 +73,7 @@ List endpoints accept `page`, `pageSize` (≤ 200), `sort`, `dir` (`ASC|DESC`) a
 
 | Method | Path | Description |
 | --- | --- | --- |
-| POST | `/api/runs` | Start a run: `{ testCaseIds?, filter?: {priority, testType, storyKey, apiType, lastResult, tag}, mode?: "failed", fromRunId?, resolveDependencies?, label?, trigger?, executor?: "playwright"\|"postman"\|"platform"\|"auto", confirmProductionWrites?, confirmDelete?, skipWrites? }`. In Production, returns `409 PRODUCTION_CONFIRMATION_REQUIRED` / `PRODUCTION_DELETE_CONFIRMATION_REQUIRED` until confirmed, or use `skipWrites` for read-only |
+| POST | `/api/runs` | Start a run: `{ testCaseIds?, filter?: {priority, testType, storyKey, apiType, lastResult, tag}, mode?: "failed", fromRunId?, resolveDependencies?, label?, trigger?, executor?: "playwright"\|"postman"\|"platform"\|"auto", postResultToJira?, confirmProductionWrites?, confirmDelete?, skipWrites? }`. Default order is test case number unless the project has a saved custom sequence. In Production, returns `409 PRODUCTION_CONFIRMATION_REQUIRED` / `PRODUCTION_DELETE_CONFIRMATION_REQUIRED` until confirmed, or use `skipWrites` for read-only |
 | GET | `/api/runs` | Run history (`status`, `environment`, `from`, `to`, `q`) |
 | GET | `/api/runs/:id` | Run with counts, summary, created records, Jira activity, `active` |
 | GET | `/api/runs/:id/results` | Results (`status`, `priority`, `testType`, `q`) |
@@ -116,7 +120,67 @@ List endpoints accept `page`, `pageSize` (≤ 200), `sort`, `dir` (`ASC|DESC`) a
 | GET | `/api/dashboard` | KPIs, trends, ribbon. Filters: `projectId`, `environment`, `apiType`, `testType`, `priority`, `status`, `sfOrg`, `jiraProjectKey`, `sprint`, `from`, `to` |
 | GET | `/api/reports/:runId?format=json|csv|html|xlsx|pdf` | Execution report |
 | GET | `/api/postman/collection` | Postman v2.1 collection (`priority`, `testType`, `ids`) |
+| GET | `/api/playwright/script` | Playwright script download for selected tests |
+| GET | `/api/exports/summary` | What will be exported (counts / filters) |
 | GET | `/api/postman/environment` | Postman environment with empty secret values |
-| POST | `/api/postman/import` | `{ collection, preview?, storyKey? }` |
+| POST | `/api/postman/import` | `{ collection, preview?, storyKey? }` — imported cases are ready immediately |
 | POST | `/api/postman/newman` | Export and run Newman server-side in `api-tests/` |
-| POST | `/api/agent/command` | `{ text, projectId, confirmProductionWrites?, confirmDelete? }` natural-language command → mode, message, data, navigation. Besides the Discover/Generate/Execute/Validate/Analyze/Defect/Regression/Report modes, a "test/try/check/verify/simulate" phrasing (e.g. "Test creating a Contact without a LastName") builds a single ad hoc test from the sentence, runs it immediately under the usual production-safety rules, saves it as a reusable test case tagged `chat-generated`, and returns the full masked `exchange` in the reply. "Analyze" requests are gated by `classification` — a story that looks like it doesn't need API testing is flagged with an explanation instead of silently generating tests; add "anyway"/"force"/"still" to the sentence to override |
+| POST | `/api/agent/command` | `{ text, projectId, action?, confirmProductionWrites?, confirmDelete? }` natural-language command. Modes: Discover / Generate / Execute / Validate / Analyze / Defect / Regression / Report. Phrasing like "Test creating a Contact without a LastName" builds and runs an ad hoc test (saved, tagged). `action: "test-this"` drives the home **Test an API** flow (sentence, Jira key, or uploaded file). Analyze is gated by story `classification` unless the user forces with "anyway"/"force"/"still" |
+
+## Context docs, environment import, login
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET/POST | `/api/projects/:id/context-docs` | List / add integration docs (`{ name, body }` or `{ name, filePath }` — local path only, no remote URL) |
+| PUT/DELETE | `/api/projects/:id/context-docs/:docId` | Update / remove a context doc |
+| POST | `/api/projects/:id/environment-import` | Apply a Postman environment JSON to Connections + optional `.env` credential fill (loopback) |
+| POST | `/api/projects/:id/connection/login` | Start browser login (`sf org login web` / SFCC Account Manager) when CLI is available |
+
+## Endpoints catalog
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET/PUT | `/api/projects/:id/endpoints` | List / replace discovered or declared HTTP endpoints |
+| POST | `/api/projects/:id/endpoints` | Add one endpoint |
+| DELETE | `/api/projects/:id/endpoints/:eid` | Remove one |
+| POST | `/api/projects/:id/endpoints/discover` | Discover from Salesforce / OpenAPI / collection hints |
+| POST | `/api/projects/:id/endpoints/from-openapi` | Import paths from an OpenAPI document |
+| POST | `/api/projects/:id/endpoints/from-postman` | Import paths from a Postman collection |
+
+## HTTP lab (Try an API / environments)
+
+Project-scoped via `projectId`. Used by Try an API and Connections environment management.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET/POST | `/api/lab/environments` | List / create Postman-style environments |
+| PUT | `/api/lab/environments/:id` | Update values (`keep: true` preserves hidden secrets) |
+| POST | `/api/lab/environments/:id/duplicate` | Copy |
+| POST | `/api/lab/environments/:id/activate` | Set active environment for runs |
+| DELETE | `/api/lab/environments/:id` | Delete |
+| POST | `/api/lab/environments/import` | Import Postman environment JSON |
+| GET | `/api/lab/environments/:id/export` | Export (secrets emptied) |
+| GET/PUT/DELETE | `/api/lab/cookies` | Cookie jar |
+| GET/DELETE | `/api/lab/history`, `/api/lab/history/:id` | Request history |
+| GET/DELETE | `/api/lab/console` | Lab console log |
+| POST | `/api/lab/curl` | Parse a curl command |
+| POST | `/api/lab/snippets` | Generate curl / fetch / python / node snippets |
+| GET/PUT | `/api/lab/settings` | Lab transport settings |
+| GET | `/api/lab/collections` | Local / linked collections |
+| GET | `/api/lab/collections/:id/tree` | Folder tree |
+| POST | `/api/lab/collections/:id/folder` | Add folder |
+| POST | `/api/lab/collections/:id/rename` | Rename item |
+| POST | `/api/lab/collections/:id/delete-item` | Delete item |
+| POST | `/api/lab/collections/:id/move` | Move item |
+| GET | `/api/lab/collections/:id/request` | Load one request into the lab |
+| PUT | `/api/lab/collections/:id/variables` | Update collection variables |
+| POST | `/api/lab/graphql/introspect` | GraphQL introspection |
+| POST | `/api/lab/ws/connect` | Open WebSocket session |
+| GET | `/api/lab/ws/:id`, `/api/lab/ws/:id/events` | Session / events |
+| POST | `/api/lab/ws/:id/send`, `/close` | Send / close |
+| POST | `/api/lab/grpc/parse`, `/api/lab/grpc/call` | Parse proto / unary call |
+| POST | `/api/lab/oauth/authorize-url` | Build OAuth authorize URL |
+| GET/POST/PUT/DELETE | `/api/lab/mocks[/:id]` | Local mock servers |
+| POST | `/api/lab/mocks/:id/start`, `/stop` | Start / stop mock |
+
+Explorer `POST /api/explorer/execute` uses the same HTTP lab engine as Try an API (variables, auth apply, Commerce/Salesforce connectors).

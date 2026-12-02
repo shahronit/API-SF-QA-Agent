@@ -1,188 +1,88 @@
 # Deployment Guide
 
-## Repository Setup
+## Repository
 
-The complete Salesforce API QA Platform is ready to be pushed to GitHub.
-
-**Repository:** `https://github.com/roshah-stack/API-Testing-Agent.git`
-
-### Current Status
-- **Commit SHA:** 46863ae
-- **Branch:** master (ready to rename to main if preferred)
-- **Files:** 110 total (server, frontend, tests, docs, automation framework)
-- **Build:** Complete and tested
-
-### Files Committed
-
-```
-Core Application:
-  server/              — Node.js backend (zero dependencies)
-  public/              — Vanilla JS SPA with SVG charts
-  package.json         — Node 22.5+ required
-
-Testing Framework:
-  api-tests/           — Postman/Newman automation
-  server/tests/        — 20 unit + API tests
-
-Documentation:
-  README.md            — Quick start guide
-  docs/API.md          — Full endpoint reference
-  WORKFLOW_GUIDE.md    — User documentation
-  UI_IMPROVEMENTS.md   — Design notes
-  docs/snapshots/      — Static HTML page previews
-
-Configuration:
-  .env.example         — Environment variable template
-  .github/workflows/   — CI/CD pipeline (GitHub Actions)
-  .gitignore           — Standard Node.js excludes
-```
-
-## Pushing to GitHub
-
-### Option 1: Using HTTPS with Personal Access Token
+- **GitHub:** https://github.com/shahronit/API-SF-QA-Agent.git  
+- **Branch:** `master`  
+- **Runtime:** Node.js **22.5+**, zero root `npm` dependencies  
 
 ```bash
-cd /tmp/API-Testing-Agent  # or your local clone
-git push -u origin master
-# When prompted for password, use your GitHub Personal Access Token
-# (Settings → Developer settings → Personal access tokens)
+git clone https://github.com/shahronit/API-SF-QA-Agent.git
+cd API-SF-QA-Agent
+cp .env.example .env    # set PORT, SF_*, SFCC_*, JIRA_*, HTTP_* as needed
+npm start               # http://127.0.0.1:$PORT (default 4317)
 ```
 
-### Option 2: Using SSH Key
+Optional demo data: `npm run seed`, or `SEED_DEMO=true` when the DB has no projects.
 
-```bash
-# Set up SSH key on GitHub first
-cd /tmp/API-Testing-Agent
-git remote set-url origin git@github.com:roshah-stack/API-Testing-Agent.git
-git push -u origin master
+## What ships in the repo
+
+```
+server/              Zero-dep Node backend (routes, engines, connectors)
+public/              Vanilla JS SPA
+api-tests/           Newman / platform CI scripts (Newman deps optional under api-tests/)
+docs/                API.md, snapshots/
+.github/workflows/   CI (platform tests, sync-and-generate generate-only)
+.env.example         Credential templates (never commit .env)
+README.md            Quick start
+WORKFLOW_GUIDE.md    Operator workflow
 ```
 
-### Option 3: Rename to `main` Branch (GitHub Recommended)
+## Features checklist (current)
 
-```bash
-cd /tmp/API-Testing-Agent
-git branch -M main
-git push -u origin main
-```
+### Backend
 
-## What's Included
+- Salesforce org OAuth / CLI login, MCP optional for describe/SOQL  
+- Commerce Cloud OCAPI / SCAPI / SLAS (private Basic + public client paths)  
+- Postman collection import → ready tests; environment files under Connections  
+- Jira sync, generate (engine / Cursor CLI / Gemini CLI), human approve  
+- Context docs (paste or local path) for doc-driven generation  
+- Platform runner with SSE live activity, dependency resolution, custom run order  
+- Salesforce data validation, contract checks, cleanup (non-prod)  
+- Defect preview → confirmed create; never auto-file  
+- Reports: JSON, CSV, HTML, XLSX, PDF  
+- HTTP lab: environments, cookies, history, curl, GraphQL, WS, gRPC helpers, mocks  
+- Run compare, flaky list, CI quality gate  
 
-### Backend Features
-- ✅ Zero-dependency Node.js server (node:http, node:sqlite, fetch, crypto)
-- ✅ OAuth 2.0, REST, SOAP, Bulk API, Composite, GraphQL, Tooling, Metadata
-- ✅ Test generation from Jira stories
-- ✅ Test execution with live status (Server-Sent Events)
-- ✅ Salesforce data validation (field-by-field comparison)
-- ✅ Jira defect creation with masking
-- ✅ PDF/Excel/CSV/HTML reporting
-- ✅ Contract validation (OpenAPI 3.0, Swagger 2.0, JSON Schema)
-- ✅ Postman collection export
-- ✅ Demo mode with seeded data
+### Frontend
 
-### Frontend Features
-- ✅ Single-page app (vanilla JS, no framework dependencies)
-- ✅ SVG charts (line, bar, donut, horizontal bars, ribbon)
-- ✅ Light and dark themes
-- ✅ Responsive design
-- ✅ Command palette (⌘K search)
-- ✅ Production safety confirmations
-- ✅ Real-time test execution
-- ✅ Request/response viewer with tabs
+- **Test an API** + **Connections** as primary nav; Advanced for the rest  
+- Live run ribbon / activity log  
+- Try an API, defect preview modal, production safety dialogs  
+- Light / dark theme, command palette (⌘K)  
 
-### Testing & Quality
-- ✅ 20 unit tests + 3 API integration tests
-- ✅ 30-route headless UI smoke test
-- ✅ All tests passing
-- ✅ Secret masking verified
-- ✅ Production safety verified
-- ✅ Defect confirmation workflow verified
+### Quality
 
-### CI/CD Ready
-- ✅ GitHub Actions workflow configured
-- ✅ Newman test runner included
-- ✅ Export assets script
-- ✅ JUnit report generation
-- ✅ Platform API integration
+- `npm test` — `server/tests/*.test.js` (node:test)  
+- `npm run test:ui` — headless UI smoke  
+- Secret masking and production confirmations covered in tests  
 
-## Next Steps After Push
+## Deploy notes
 
-1. **On GitHub:**
-   - Create the repository if it doesn't exist
-   - Update repository description and tags
-   - Set main branch protection rules (if using main)
-   - Configure secrets for CI/CD if needed
+1. Bind to `127.0.0.1` unless behind SSO reverse proxy; set `HOST` / `PORT` in the environment.  
+2. Persist `DATA_DIR` (SQLite). Ephemeral disks lose projects/runs on restart.  
+3. Inject secrets via env / secret manager — never into project JSON.  
+4. Loopback-only: Connections can write `.env` for local prefixes.  
+5. For Render / containers: bind `0.0.0.0:$PORT` only if your host requires it and auth is in front of the app.
 
-2. **Local Setup (for users):**
-   ```bash
-   git clone https://github.com/roshah-stack/API-Testing-Agent.git
-   cd API-Testing-Agent
-   npm start
-   ```
+## CI
 
-3. **First Run:**
-   - Server will seed demo data (~20-40 seconds)
-   - Demo projects: QA, UAT, Production, SIT (unconfigured)
-   - Demo stories: 8 total
-   - Demo tests: 173 test cases
-   - Demo runs: 2 weeks of execution history
+- Platform unit/API tests: `npm test`  
+- Optional: `api-tests/scripts/run-suite.js` against a running platform (`QA_PLATFORM_URL`)  
+- `sync-and-generate` workflows are **generate-only** (`approve` is a no-op)  
 
-4. **Connect Real Org:**
-   - Copy `.env.example` to `.env`
-   - Add Salesforce credentials: `SF_<PREFIX>_CLIENT_ID`, etc.
-   - Add Jira credentials: `JIRA_EMAIL`, `JIRA_API_TOKEN`
-   - Create a "Live" project in the UI
-   - Test connection in Projects → Connections
+## Security
 
-## Testing Checklist
+Never commit Salesforce/Jira/SFCC tokens. Masking (`server/lib/mask.js`) redacts secrets in responses, reports, and defect drafts. Defect creation requires `confirmed: true`.
 
-Before marking ready for production use:
+## Docs map
 
-- [ ] Clone from GitHub fresh
-- [ ] `npm install` (should be no-op)
-- [ ] `npm start` starts cleanly
-- [ ] `npm test` passes all 20 tests
-- [ ] `npm run test:ui` passes all 30 routes
-- [ ] Demo dashboard loads
-- [ ] Can generate tests from a story
-- [ ] Can execute a test run
-- [ ] Can preview and create a Jira defect
-- [ ] Can export a Postman collection
-- [ ] Dark/light theme toggle works
-- [ ] Command palette search works (⌘K)
-- [ ] Production safety prompt appears
+| File | Content |
+| --- | --- |
+| README.md | Quick start and product overview |
+| WORKFLOW_GUIDE.md | How to operate the UI |
+| docs/API.md | REST API reference |
+| api-tests/README.md | CI / Newman assets |
+| UI_IMPROVEMENTS.md | Current UI structure notes |
 
-## Credentials & Security
-
-All secrets are handled via environment variables. Never commit:
-- Salesforce tokens
-- Jira API tokens
-- OAuth credentials
-- Session IDs
-
-The masking layer in `server/lib/mask.js` automatically redacts:
-- Passwords, tokens, session IDs in requests/responses
-- Authorization headers
-- Salesforce and Jira credentials
-- In all reports, logs, and UI
-
-## Support & Documentation
-
-- **README.md** — How to run and configure
-- **docs/API.md** — All 29 REST endpoints documented
-- **WORKFLOW_GUIDE.md** — How to use the platform
-- **UI_IMPROVEMENTS.md** — UX design decisions
-
-## Questions?
-
-Refer to:
-1. Root README.md for quick start
-2. WORKFLOW_GUIDE.md for user guidance
-3. docs/API.md for API specifications
-4. server/tests/ for code examples
-5. api-tests/README.md for CI integration
-
----
-
-**Status:** Ready for GitHub push  
-**Last Updated:** 2026-10-04  
-**Node.js Required:** 22.5 or later
+**Node.js required:** 22.5 or later.

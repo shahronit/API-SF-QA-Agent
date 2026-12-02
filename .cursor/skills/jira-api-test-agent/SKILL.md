@@ -5,7 +5,7 @@ description: Turns a Jira story plus an integration document into API tests in t
 
 # Jira story + doc → in-app API tests
 
-Drive **this application** (`API Testing Agent/`). Do not create a parallel Postman-only test world. Another agent may be editing Postman feature-gap files; do not touch those.
+Drive **this application** (repo root / `SF API`). Do not create a parallel Postman-only test world. Do not edit Postman-gap lab files unless the user asked for those features.
 
 ## When to use
 
@@ -26,16 +26,16 @@ The app **rejects** Cursor/Gemini API keys. Login: `agent login` / Gemini “Sig
 
 ## Operator sequence
 
-1. Confirm project on `http://127.0.0.1:4317` (Jira URL/key, SF or demo, `scriptGenerator=auto`).
+1. Confirm project on `http://127.0.0.1:$PORT` (default **4317** from `.env.example`; this workspace often uses **4318**). Set Jira URL/key, SF or SFCC, `scriptGenerator=auto` as needed.
 2. Sync or fetch the story: `POST /api/stories/sync` or `GET /api/stories/:key?refresh=true`.
 3. Add the integration doc: `POST /api/projects/:id/context-docs` with `{ name, body }` or `{ name, filePath }` (local path only; no `https://`).
-4. Optional: upload OpenAPI to contracts / `POST /api/projects/:id/endpoints/from-openapi`.
+4. Optional: upload OpenAPI to contracts / `POST /api/projects/:id/endpoints/from-openapi`. Postman imports create **ready** tests without approve.
 5. Generate: `POST /api/generate` `{ "storyKey": "PROJ-123", "inputSource": "jira" | "docs" | "jira+docs", "docIds": [] }`. `docs` uses integration documents only (`storyKey` optional — stored on `DOC` if omitted). `jira` ignores docs. `jira+docs` combines both. Or `POST /api/stories/plan-from-docs`. Uses Cursor CLI if enabled+logged in, else Gemini CLI, else engine. Response includes `analysis.generator`, `analysis.inputSource` and `analysis.traceability`.
    Delete tests: `DELETE /api/testcases/:id`, bulk `{ ids, delete: true }`, or `DELETE /api/stories/:key/tests?projectId=`. Delete a project: `DELETE /api/projects/:id` (purge). Archive: `DELETE /api/projects/:id?archive=true`.
-6. **Stop for human approve:** `POST /api/proposals/:id/approve` with optional `selected`, `postToJira`, `runNow`, `postResultToJira`. Never auto-approve.
-7. Run: `POST /api/runs` (or agent `Run only P0 and P1`). Optional `postResultToJira` posts a pass/fail comment after the run — not a defect. Executor: platform / Postman MCP / Playwright MCP.
-8. Verify: assertions + `sfValidation`. Report: `/api/reports/:runId` (includes traceability for single-story runs). Defects: preview then create — never auto-file.
-9. Regressions: `GET /api/runs/:id/compare` (newly failing / fixed / slower / flaky vs the previous run) and `GET /api/runs/:id/gate?minPassRate=95&maxNewFailures=0` for CI exit criteria. Treat failures of flaky tests as unconfirmed. Unmapped AC are listed in `analysis.traceability.acUnmapped` — add tests for them before approving.
+6. **Stop for human approve** (story suites only): `POST /api/proposals/:id/approve` with optional `selected`, `postToJira`, `runNow`, `postResultToJira`. Never auto-approve. Never auto-create Jira defects.
+7. Run: `POST /api/runs` (or agent `Run only P0 and P1`). Default order is test case number unless a custom sequence was saved. Optional `postResultToJira` posts a pass/fail comment after the run — not a defect. Executor: platform / Postman MCP / Playwright MCP.
+8. Verify: assertions + `sfValidation`. Report: `/api/reports/:runId`. Defects: `POST /api/defects/preview` then `POST /api/defects` with `confirmed: true`.
+9. Regressions: `GET /api/runs/:id/compare` and `GET /api/runs/:id/gate?minPassRate=95&maxNewFailures=0`. Unmapped AC: `analysis.traceability.acUnmapped`.
 
 ## Output contract
 

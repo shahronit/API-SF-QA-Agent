@@ -1,6 +1,5 @@
 # config/
 
-Per-project, per-environment settings exported from the platform (`npm run export`).
-These files contain **no secrets** — only identifiers such as the API version, instance URL,
-credential **prefix** (e.g. `SF_ACME_QA_`) and SLA. Credentials are supplied at runtime from
-environment variables or CI secrets.
+Per-project, per-environment settings exported from the platform (`export-assets.js`).
+
+These files contain **no secrets** — only identifiers such as API version, instance URL, Commerce short code / site id, credential **prefix** (e.g. `SF_ACME_QA_`, `SFCC_GW_`), and SLA hints. Credentials are supplied at runtime from environment variables or CI secrets (`SF_*`, `SFCC_*`, `HTTP_*`, `JIRA_*`).
