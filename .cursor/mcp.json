@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "sf-api-qa-platform": {
+      "command": "node",
+      "args": ["mcp/server.js"],
+      "env": {
+        "QA_PLATFORM_URL": "http://127.0.0.1:4318"
+      }
+    }
+  }
+}

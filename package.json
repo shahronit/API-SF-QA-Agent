@@ -12,7 +12,8 @@
     "seed": "node --disable-warning=ExperimentalWarning server/seed.js --reset",
     "test": "node --disable-warning=ExperimentalWarning --test \"server/tests/*.test.js\"",
     "snapshot": "node --disable-warning=ExperimentalWarning scripts/build-snapshot.js",
-    "test:ui": "node --disable-warning=ExperimentalWarning scripts/ui-smoke.js"
+    "test:ui": "node --disable-warning=ExperimentalWarning scripts/ui-smoke.js",
+    "mcp": "node --disable-warning=ExperimentalWarning mcp/server.js"
   },
   "license": "UNLICENSED"
 }
