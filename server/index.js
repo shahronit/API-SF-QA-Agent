@@ -34,7 +34,7 @@ async function main() {
   const scrubbed = require('./engine/env-apply').scrubProjectVariables();
   if (scrubbed) console.log(`[env] Moved private environment values out of ${scrubbed} project${scrubbed === 1 ? '' : 's'}; they stay in the stored environment file.`);
   const server = http.createServer((req, res) => { handle(req, res); });
-  server.requestTimeout = 120000;
+  server.requestTimeout = 300000;
   server.listen(config.port, config.host, () => {
     console.log(`\n  Salesforce API QA Platform v${config.version}`);
     console.log(`  ➜  http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}\n`);

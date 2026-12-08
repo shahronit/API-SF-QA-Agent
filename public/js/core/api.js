@@ -30,7 +30,18 @@
       });
     } catch (e) {
       if (e.name === 'AbortError') throw e;
-      throw new ApiError(0, { error: 'Cannot reach the QA platform server.', cause: 'The server is not running or the network connection dropped.', action: 'Start it with `npm start` and reload the page.' });
+      const fromApp = typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:');
+      throw new ApiError(0, fromApp
+        ? {
+          error: 'The QA platform dropped this request.',
+          cause: 'The server stopped while reading it, or the Postman file is too large (saved example responses are the usual cause).',
+          action: 'Confirm `npm start` is still running, then export the collection without saved examples and Detect project again.',
+        }
+        : {
+          error: 'Cannot reach the QA platform server.',
+          cause: 'This page was not opened from the running app.',
+          action: 'Open the http://127.0.0.1 address printed by `npm start` (do not open index.html as a file), then reload.',
+        });
     }
     if (res.status === 204) return null;
     const ct = res.headers.get('content-type') || '';

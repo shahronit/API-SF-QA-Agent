@@ -169,9 +169,41 @@ function walkRequestUrls(items, out = []) {
   return out;
 }
 
+/** Names, descriptions and URLs only. Saved example bodies must not be copied into one string. */
+function collectionSearchText(col, drafts = []) {
+  let n = 0;
+  const parts = [];
+  const push = (s) => {
+    if (s == null || n > 180000) return;
+    const t = String(s).slice(0, 2000);
+    parts.push(t);
+    n += t.length + 1;
+  };
+  const info = col && col.info;
+  push(info && info.name);
+  push(info && info.description);
+  const walk = (items, depth) => {
+    if (depth > 20 || n > 180000) return;
+    for (const it of items || []) {
+      if (!it) continue;
+      push(it.name);
+      if (it.item) walk(it.item, depth + 1);
+      else if (it.request) {
+        const req = typeof it.request === 'string' ? { url: it.request } : it.request;
+        push(requestUrl(req));
+        const desc = req && req.description;
+        push(typeof desc === 'string' ? desc : (desc && desc.content));
+      }
+    }
+  };
+  walk(col && col.item, 0);
+  for (const d of drafts || []) push(d && d.endpoint);
+  return parts.join('\n');
+}
+
 function detectHints(col, drafts = [], extraEnv) {
   const vars = collectionVariables(col, extraEnv);
-  const blob = JSON.stringify({ info: col.info, vars, item: col.item, drafts: drafts.map((d) => d.endpoint) });
+  const blob = collectionSearchText(col, drafts);
   const name = String((col.info && col.info.name) || 'Imported collection').replace(/\s+[—\-]\s+Salesforce API tests.*$/i, '').trim();
   let environment = vars.environment;
   if (!ENV_WORDS.includes(environment)) {

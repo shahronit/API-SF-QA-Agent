@@ -246,7 +246,9 @@ route('POST', '/api/postman/import', async (ctx) => {
   if (ctx.body.preview) {
     return {
       count: drafts.length,
-      drafts: drafts.slice(0, 200),
+      drafts: drafts.slice(0, 50).map((d) => ({
+        title: d.title, method: d.method, endpoint: d.endpoint, testType: d.testType, apiType: d.apiType,
+      })),
       hints: {
         name: hints.name, environment: hints.environment, apiVersion: hints.apiVersion,
         instanceUrl: hints.instanceUrl, httpBaseUrl: hints.httpBaseUrl, sfOrg: hints.sfOrg,

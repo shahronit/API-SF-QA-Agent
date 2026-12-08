@@ -84,8 +84,17 @@
       }
       let importCol = null;
       let importEnv = null;
-      on(view, 'change', '[name=pfile]', async (e) => { const f = e.target.files[0]; importCol = f ? await f.text() : null; });
-      on(view, 'change', '[name=penv]', async (e) => { const f = e.target.files[0]; importEnv = f ? await f.text() : null; });
+      const readJsonFile = async (file, label) => {
+        if (!file) return null;
+        let text;
+        try { text = await file.text(); } catch { toast(`Could not read the ${label}.`, 'warn'); return null; }
+        try { return JSON.parse(text); } catch {
+          toast(`The ${label} is not valid JSON. Export it from Postman as Collection v2.1.`, 'warn');
+          return null;
+        }
+      };
+      on(view, 'change', '[name=pfile]', async (e) => { importCol = await readJsonFile(e.target.files[0], 'collection'); });
+      on(view, 'change', '[name=penv]', async (e) => { importEnv = await readJsonFile(e.target.files[0], 'environment file'); });
       on(view, 'click', '[data-act=preview]', (e, el) => withBusy(el, async () => {
         const out = view.querySelector('[data-import]');
         if (!importCol) { toast('Choose a Postman collection file first.', 'warn'); return; }

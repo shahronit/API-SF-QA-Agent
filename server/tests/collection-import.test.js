@@ -537,3 +537,19 @@ test('imported tests can be linked to a storyKey and unlinked', () => {
   assert.equal(undone.storyKey, null);
   assert.equal(repo.get('test_cases', tests[0].id).storyKey, null);
 });
+
+test('detectHints classifies a large collection without copying saved example bodies', () => {
+  const hints = detectHints({
+    info: { name: 'PCL Endpoints', description: 'Commerce Cloud shopper APIs' },
+    item: [{
+      name: 'SLAS guest',
+      request: {
+        method: 'POST',
+        url: 'https://example.api.commercecloud.salesforce.com/shopper/auth/v1/organizations/f_ecom_zzte_001/oauth2/token',
+      },
+      response: [{ name: 'ok', body: 'x'.repeat(500000) }],
+    }],
+  });
+  assert.equal(hints.kind, 'sfcc');
+  assert.match(hints.name, /PCL Endpoints/);
+});

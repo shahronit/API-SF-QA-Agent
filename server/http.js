@@ -57,21 +57,46 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
-function readBody(req, limit = 8 * 1024 * 1024) {
+const BODY_LIMIT = 48 * 1024 * 1024;
+const IMPORT_BODY_LIMIT = 256 * 1024 * 1024;
+
+function bodyLimitFor(pathname) {
+  if (pathname === '/api/postman/import' || pathname === '/api/agent/command') return IMPORT_BODY_LIMIT;
+  return BODY_LIMIT;
+}
+
+function readBody(req, limit = BODY_LIMIT) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      // Pause instead of destroy so the caller can still send 413. Destroying here
+      // looks like "server not running" in the browser.
+      try { req.pause(); } catch { /* already closed */ }
+      reject(err);
+    };
     req.on('data', (c) => {
+      if (settled) return;
       size += c.length;
       if (size > limit) {
-        reject(new HttpError(413, `Request body exceeds ${Math.round(limit / 1024 / 1024)} MB.`, {
-          action: 'Split the import into smaller files or reduce the payload size.',
+        const mb = Math.round(limit / (1024 * 1024));
+        fail(new HttpError(413, `Request body exceeds ${mb} MB.`, {
+          cause: 'The Postman collection is larger than this server accepts. Saved example responses are usually why.',
+          action: 'Export the collection from Postman without saved examples, or split it, then Detect project again.',
         }));
-        req.destroy();
-      } else chunks.push(c);
+        return;
+      }
+      chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', fail);
   });
 }
 
@@ -126,7 +151,7 @@ async function handle(req, res) {
 
     let body = {};
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-      const raw = await readBody(req);
+      const raw = await readBody(req, bodyLimitFor(pathname));
       if (raw) {
         // Requiring JSON blocks cross-site HTML form posts (CSRF) against this local server.
         const ct = String(req.headers['content-type'] || '');
@@ -159,6 +184,9 @@ async function handle(req, res) {
           ? { cause: 'Unhandled exception in the QA platform server.', action: 'Check the server console for the stack trace.' }
           : {}),
       }));
+    }
+    if (status === 413) {
+      try { req.destroy(); } catch { /* already closed */ }
     }
   } finally {
     const ms = Date.now() - started;
@@ -194,4 +222,4 @@ function required(obj, fields) {
   }
 }
 
-module.exports = { route, handle, HttpError, sse, raw, required, send };
+module.exports = { route, handle, HttpError, sse, raw, required, send, readBody, IMPORT_BODY_LIMIT };
