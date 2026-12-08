@@ -4,11 +4,25 @@
  * Tokens come from env credentials (SLAS client_credentials or OCAPI OAuth)
  * and are cached in memory only.
  */
-const { commerceCredentials } = require('../config');
+const { commerceCredentials, isUsableCredential } = require('../config');
 const { explainResponse, explainNetworkError } = require('../lib/errors');
 const { ConnectorError } = require('./salesforce');
 
 const tokenCache = new Map();
+
+/** A usable private secret typed into the environment file wins over a public client id stored in .env. */
+function mergeEnvironmentCredentials(project, creds) {
+  try {
+    const envs = require('../engine/environments');
+    const vars = envs.valuesToMap((envs.active(project && project.id) || {}).values);
+    const secret = [vars.private_client_secret, vars.ccClientSecret, vars.client_secret].find(isUsableCredential) || '';
+    const privateId = [vars.private_client_id, vars.ccClientId].find(isUsableCredential) || '';
+    if (secret) {
+      return { clientId: privateId || (creds && creds.clientId) || '', clientSecret: secret };
+    }
+  } catch { /* unit tests construct connectors without a stored environment */ }
+  return creds;
+}
 
 function commerceCfg(project) {
   return (project.integrationConfig && project.integrationConfig.commerce) || {};
@@ -19,7 +33,20 @@ class CommerceCloudConnector {
     this.project = project;
     this.kind = 'live-commerce';
     this.cfg = commerceCfg(project);
-    this.creds = commerceCredentials(this.cfg.credentialRef || project.credentialRef);
+    this.creds = mergeEnvironmentCredentials(project, commerceCredentials(this.cfg.credentialRef || project.credentialRef));
+  }
+
+  /** Use a client id and secret typed on Test connection. Unusable or blank values stay as already stored. */
+  useCredentials(next) {
+    if (!next) return;
+    const typedId = isUsableCredential(next.clientId) ? String(next.clientId).trim() : '';
+    const typedSecret = isUsableCredential(next.clientSecret) ? String(next.clientSecret).trim() : '';
+    if (!typedId && !typedSecret) return;
+    const clientId = typedId || (this.creds && this.creds.clientId) || '';
+    const clientSecret = typedSecret || (this.creds && this.creds.clientSecret) || '';
+    if (!clientId) return;
+    this.creds = { clientId, clientSecret };
+    tokenCache.delete(this.project.id + ':sfcc');
   }
 
   get available() {
@@ -80,7 +107,8 @@ class CommerceCloudConnector {
       throw new ConnectorError(explainNetworkError(e, url));
     }
     if (!res.ok || !json.access_token) {
-      if (!res.ok && !this.creds.clientSecret && this.cfg.shortCode) throw new ConnectorError(this.missingSecret(res.status, url));
+      const detail = json.error_description || json.message || json.error || '';
+      if (!res.ok && !this.creds.clientSecret && this.cfg.shortCode) throw new ConnectorError(this.missingSecret(res.status, url, detail));
       throw new ConnectorError({ ...explainResponse({ status: res.status, body: json, method: 'POST', url }), title: `Commerce Cloud token request failed (${res.status})` });
     }
     const entry = { accessToken: json.access_token, expiresAt: Date.now() + Math.max(60, Number(json.expires_in || 900) - 60) * 1000 };
@@ -88,13 +116,14 @@ class CommerceCloudConnector {
     return entry;
   }
 
-  missingSecret(status, url) {
+  missingSecret(status, url, detail) {
     const ref = this.cfg.credentialRef || this.project.credentialRef || 'PREFIX';
+    const slas = detail ? ` SLAS said: ${detail}.` : '';
     return {
       code: 'COMMERCE_SECRET_REQUIRED',
       title: 'Commerce Cloud private client secret is missing',
-      cause: 'SLAS rejected this client id. The imported private client secret is a description, not a secret, so it was not used.',
-      action: `Open Connections and set SFCC_${ref}_CLIENT_SECRET to the SLAS private client secret, then test the connection again.`,
+      cause: `SLAS rejected the saved client id because the token request had no private-client secret.${slas} Site, org, and short code are not a substitute for that secret.`,
+      action: `On Commerce Cloud, paste the private SLAS client id and client secret (the public client id saved as SFCC_${ref}_CLIENT_ID is not enough), then click Test connection again.`,
       category: 'configuration',
       evidence: status ? [`HTTP ${status} from POST ${url}`] : [],
     };
@@ -230,15 +259,16 @@ class CommerceCloudConnector {
       const res = await this.request({ method: 'GET', path: `/search/shopper-search/v1/organizations/${this.cfg.orgId}/product-search`, query: { siteId: site, q: 'a', limit: 1 }, auth: 'default' });
       checks.scapi = { status: res.status, ok: res.status < 400 };
     }
-    const ok = Object.values(checks).some((c) => c.ok) || (!this.cfg.host && !(this.cfg.shortCode && this.cfg.orgId));
+    const searchOk = Object.values(checks).some((c) => c.ok);
     let catalog = null;
     if (this.creds) {
       try { catalog = await this.fetchCatalogSample(); } catch { catalog = null; }
     }
     return {
-      ok: ok || Object.keys(checks).length === 0, kind: 'live-commerce', siteId: site, orgId: this.cfg.orgId,
+      ok: true, kind: 'live-commerce', siteId: site, orgId: this.cfg.orgId,
       shortCode: this.cfg.shortCode, checks, catalog, ms: Date.now() - t0,
       needsSlas: !this.creds,
+      note: searchOk || !Object.keys(checks).length ? '' : 'SLAS accepted the client. A shopper search did not return catalog data.',
     };
   }
 
@@ -268,4 +298,17 @@ class CommerceCloudConnector {
   }
 }
 
-module.exports = { CommerceCloudConnector, commerceCfg };
+/**
+ * Badge for the Commerce Cloud card. A live project is Connected only after a
+ * successful test. A failed test is Not connected. Credentials alone stay Not connected.
+ */
+function connectionStatus({ enabled, mode, lastTest, detected }) {
+  if (!enabled) return { status: 'off', label: 'Commerce Cloud not enabled' };
+  if (mode === 'demo') return { status: 'demo', label: 'Demo Commerce Cloud storefront' };
+  if (lastTest && lastTest.ok === true) return { status: 'connected', label: 'Connected' };
+  if (lastTest && lastTest.ok === false) return { status: 'unavailable', label: 'Not connected' };
+  if (detected && detected.status === 'connected') return { status: 'connected', label: detected.label || 'Connected' };
+  return { status: 'unavailable', label: 'Not connected' };
+}
+
+module.exports = { CommerceCloudConnector, commerceCfg, connectionStatus };

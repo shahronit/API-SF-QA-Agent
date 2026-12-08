@@ -49,7 +49,9 @@
   }
   function plainOther(name, x) {
     if (!x) return null;
-    return x.ok ? { ok: true, text: `Pass — ${name} is connected.` } : { ok: false, text: `Fail — ${x.title || x.error || `${name} is not connected`}.` };
+    if (x.ok) return { ok: true, text: `Pass — ${name} is connected.${x.note ? ` ${x.note}` : ''}` };
+    const why = [x.title || x.error || `${name} is not connected`, x.cause, x.action].filter(Boolean).join(' ');
+    return { ok: false, text: `Fail — ${why}` };
   }
   function plainCli(name, x) {
     if (!x) return null;
@@ -1205,10 +1207,12 @@
     }));
     on(view, 'click', '[data-act=test-cc]', (e, el) => withBusy(el, async () => {
       try {
+        const clientId = val('ccClientId');
+        const clientSecret = val('ccClientSecret');
         if (connUi.cc !== 'status') await saveCc({ quiet: true });
-        const r = await api.post(`/api/projects/${p.id}/connection/test?target=commerce`);
+        const r = await api.post(`/api/projects/${p.id}/connection/test?target=commerce`, { commerce: { clientId, clientSecret } });
         lastTest.commerce = r.commerce;
-        showOut('cc', resultCallout(plainOther('Commerce Cloud', r.commerce)));
+        await reloadConn();
       } catch (err) { showOut('cc', errorBox(err)); }
     }));
     on(view, 'click', '[data-act=test-cursor]', (e, el) => withBusy(el, async () => {

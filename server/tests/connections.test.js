@@ -16,6 +16,16 @@ const project = (extra = {}) => ({
   ...extra,
 });
 
+test('Commerce Cloud status is Connected only after a successful test', () => {
+  const { connectionStatus } = require('../connectors/commerce-cloud');
+  assert.deepEqual(connectionStatus({ enabled: false, mode: 'live' }), { status: 'off', label: 'Commerce Cloud not enabled' });
+  assert.equal(connectionStatus({ enabled: true, mode: 'demo' }).status, 'demo');
+  assert.deepEqual(connectionStatus({ enabled: true, mode: 'live' }), { status: 'unavailable', label: 'Not connected' });
+  assert.deepEqual(connectionStatus({ enabled: true, mode: 'live', lastTest: { ok: false } }), { status: 'unavailable', label: 'Not connected' });
+  assert.deepEqual(connectionStatus({ enabled: true, mode: 'live', lastTest: { ok: true } }), { status: 'connected', label: 'Connected' });
+  assert.equal(connectionStatus({ enabled: true, mode: 'live', lastTest: { ok: false }, detected: { status: 'connected', label: 'Connected · SFCC' } }).status, 'unavailable');
+});
+
 test('classifier: Commerce Cloud tickets need API testing', () => {
   const c = classifyStory({ summary: 'Shopper product search via SCAPI', description: 'Use the Commerce Cloud shopper API and OCAPI product search.' });
   assert.equal(c.needsApiTesting, true);
@@ -112,6 +122,33 @@ test('SLAS token uses Basic auth for a private client and client_id for a public
     delete process.env.SFCC_SLASPRIV_CLIENT_SECRET;
     delete process.env.SFCC_SLASPUB_CLIENT_ID;
     delete process.env.SFCC_SLASPUB_CLIENT_SECRET;
+  }
+});
+
+test('a client id and secret typed on Test connection are sent as Basic auth', async () => {
+  const { CommerceCloudConnector } = require('../connectors/commerce-cloud');
+  process.env.SFCC_TYPED_CLIENT_ID = 'public-client-id-0001';
+  delete process.env.SFCC_TYPED_CLIENT_SECRET;
+  const orig = global.fetch;
+  let seen;
+  global.fetch = async (url, opts) => {
+    seen = { url: String(url), headers: opts.headers, body: String(opts.body) };
+    return { ok: true, status: 200, json: async () => ({ access_token: 'tok-typed', expires_in: 1800 }) };
+  };
+  try {
+    const cc = new CommerceCloudConnector({
+      id: 'P-TYPED',
+      credentialRef: 'TYPED',
+      integrationConfig: { commerce: { shortCode: 'vqa8a34l', orgId: 'f_ecom_blnk_003', siteId: 'PCL', credentialRef: 'TYPED' } },
+    });
+    cc.useCredentials({ clientId: 'private-client-id-0009', clientSecret: 'private-secret-0009' });
+    const tok = await cc.token();
+    assert.equal(tok.accessToken, 'tok-typed');
+    assert.equal(seen.headers.Authorization, `Basic ${Buffer.from('private-client-id-0009:private-secret-0009').toString('base64')}`);
+    assert.equal(new URLSearchParams(seen.body).get('client_id'), null);
+  } finally {
+    global.fetch = orig;
+    delete process.env.SFCC_TYPED_CLIENT_ID;
   }
 });
 

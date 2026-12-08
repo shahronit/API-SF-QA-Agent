@@ -6,6 +6,7 @@ const { route, HttpError, required } = require('../http');
 const { repo, all, get, now, audit, nextId, transaction, run } = require('../db');
 const { config, credentialStatus, salesforceCredentials, salesforceMcpSettings, normRef, secretValues, isUsableCredential } = require('../config');
 const { salesforceFor, jiraFor, commerceFor, commerceEnabled, metadataLabel, postmanFor, playwrightFor, httpFor, cursorFor, geminiFor } = require('../connectors');
+const { connectionStatus: commerceConnectionStatus } = require('../connectors/commerce-cloud');
 const { detectCursorBin } = require('../connectors/cursor-cli');
 const { detectGeminiBin } = require('../connectors/gemini-cli');
 const { SalesforceCliAdapter, orgAlias } = require('../connectors/salesforce-cli');
@@ -109,15 +110,19 @@ function projectView(p) {
     sf = { status: 'configured', label: 'Waiting for browser login — finish signing in, then Test.', types };
   } else sf = { status: 'unavailable', label: require('../config').SF_UNAVAILABLE_MESSAGE };
   const ccOn = commerceEnabled(p);
-  let commerce;
   const sfccTypes = types.filter((t) => /SFCC/i.test(t) || t === 'B2C Commerce');
-  if (det.connected && (det.loginKind === 'sfcc' || sfccTypes.length)) {
-    const ccLabel = sfccTypes.join(', ') || 'SFCC';
-    commerce = { status: 'connected', label: det.host ? `Connected · ${ccLabel} (${det.host})` : `Connected · ${ccLabel}`, types: sfccTypes };
-  } else if (!ccOn) commerce = { status: 'off', label: 'Commerce Cloud not enabled' };
-  else if (p.mode === 'demo') commerce = { status: 'demo', label: 'Demo Commerce Cloud storefront' };
-  else if (cs.commerce.configured) commerce = { status: 'configured', label: 'Commerce Cloud credentials configured' };
-  else commerce = { status: 'unavailable', label: 'Commerce Cloud is enabled but SFCC credentials are missing.' };
+  const detectedCc = det.connected && (det.loginKind === 'sfcc' || sfccTypes.length)
+    ? { status: 'connected', label: det.host ? `Connected · ${(sfccTypes.join(', ') || 'SFCC')} (${det.host})` : `Connected · ${sfccTypes.join(', ') || 'SFCC'}` }
+    : null;
+  const commerce = {
+    ...commerceConnectionStatus({
+      enabled: ccOn,
+      mode: p.mode,
+      lastTest: ((p.integrationConfig || {}).commerce || {}).lastTest,
+      detected: detectedCc,
+    }),
+    types: sfccTypes,
+  };
   return {
     ...p,
     orgKind,
@@ -332,13 +337,20 @@ route('POST', '/api/projects/:id/connection/test', async (ctx) => {
   }
   if (want('commerce')) {
     const commerce = commerceFor(p);
+    if (commerce.useCredentials) commerce.useCredentials((ctx.body && ctx.body.commerce) || {});
     try {
       out.commerce = commerce.available ? await commerce.testConnection() : { ok: false, ...commerce.unavailableExplanation() };
     } catch (e) { out.commerce = { ok: false, ...(e.explanation || { title: e.message }) }; }
-    if (out.commerce && out.commerce.ok && out.commerce.catalog && out.commerce.catalog.productId) {
+    if (out.commerce) {
       const ic = { ...(p.integrationConfig || {}) };
-      ic.commerce = { ...(ic.commerce || {}), sampleProductId: out.commerce.catalog.productId };
+      const prev = ic.commerce || {};
+      ic.commerce = {
+        ...prev,
+        lastTest: { ok: Boolean(out.commerce.ok), at: now(), title: String(out.commerce.title || out.commerce.cause || '').slice(0, 180) },
+        ...(out.commerce.ok && out.commerce.catalog && out.commerce.catalog.productId ? { sampleProductId: out.commerce.catalog.productId } : {}),
+      };
       repo.update('projects', p.id, { integrationConfig: ic, updatedAt: now() });
+      p.integrationConfig = ic;
     }
   }
   if (want('http')) {
