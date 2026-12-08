@@ -3,10 +3,13 @@ process.env.QA_DB_FILE = process.env.QA_DB_FILE || require('node:path').join(req
 process.env.SEED_DEMO = 'false';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { classifyLoginUrl, salesforceLoginOrigin, loginPlan, sanitizeOrgDisplay, maskUsername } = require('../connectors/salesforce-org');
 const { normaliseDescribe } = require('../connectors/salesforce');
 const { classifyFromSignals, autoConnectPatch, inferOrgKindFromProject, applyOrgKindToProject, TYPE_CORE, TYPE_EXPERIENCE_B2B, TYPE_EXPERIENCE_B2C, TYPE_SFCC_B2B, TYPE_SFCC_B2C, ORG_KIND } = require('../engine/salesforce-detect');
 const { SalesforceCliAdapter } = require('../connectors/salesforce-cli');
+const { salesforceMcpCommand } = require('../connectors/salesforce-mcp');
+const { McpClient } = require('../connectors/mcp');
 const { classifyStory } = require('../engine/classifier');
 const { generateSuite } = require('../engine/generator');
 const { DemoSalesforce } = require('../connectors/demo-salesforce');
@@ -163,6 +166,29 @@ test('normaliseDescribe turns CLI picklist objects into strings', () => {
   assert.deepEqual(d.fields[0].picklistValues, ['Hot', 'Warm']);
   const again = normaliseDescribe(d);
   assert.deepEqual(again.fields[0].picklistValues, ['Hot', 'Warm']);
+});
+
+test('Salesforce MCP command gets --orgs so the server can start', () => {
+  assert.equal(
+    salesforceMcpCommand('npx -y @salesforce/mcp@0.30.15', { sfOrg: 'tnsiSandbox', integrationConfig: {} }),
+    'npx -y @salesforce/mcp@0.30.15 --orgs tnsiSandbox --toolsets orgs,data --no-telemetry',
+  );
+  assert.equal(
+    salesforceMcpCommand('npx -y @salesforce/mcp --orgs DEFAULT_TARGET_ORG', { sfOrg: 'other' }),
+    'npx -y @salesforce/mcp --orgs DEFAULT_TARGET_ORG',
+  );
+  assert.equal(salesforceMcpCommand('npx -y @postman/postman-mcp-server', { sfOrg: 'x' }), 'npx -y @postman/postman-mcp-server');
+});
+
+test('McpClient completes handshake with a newline-delimited MCP server', async () => {
+  const fixture = path.join(__dirname, 'fixtures', 'ndjson-mcp.js');
+  const client = new McpClient({
+    command: `"${process.execPath}" "${fixture}"`,
+    timeoutMs: 5000,
+  });
+  await client.ensure();
+  assert.equal(client.tools[0].name, 'list_all_orgs');
+  await client.close();
 });
 
 test('Salesforce CLI Log in fails clearly when sf is missing', () => {

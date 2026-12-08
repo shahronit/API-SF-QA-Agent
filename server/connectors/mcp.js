@@ -221,9 +221,13 @@ class McpClient {
 
   writeStdio(msg) {
     this.ensureProcess();
-    const payload = Buffer.from(JSON.stringify(msg), 'utf8');
+    const json = JSON.stringify(msg);
+    const payload = Buffer.from(json, 'utf8');
+    // Content-Length for MCP servers on the 2024 framing, plus a trailing newline so
+    // newline-delimited servers (Salesforce DX MCP / SDK 2025 stdio) can read the body.
     this.proc.stdin.write(`Content-Length: ${payload.length}\r\n\r\n`);
     this.proc.stdin.write(payload);
+    this.proc.stdin.write('\n');
   }
 
   stdio(msg, timeoutMs = this.timeoutMs) {

@@ -8,12 +8,25 @@ const { McpClient, McpError, toolJson } = require('./mcp');
 const { salesforceMcpSettings } = require('../config');
 const { ConnectorError, normaliseDescribe } = require('./salesforce');
 
+/** @salesforce/mcp exits immediately unless --orgs is set. Fill it from the project alias. */
+function salesforceMcpCommand(command, project) {
+  const cmd = String(command || '').trim();
+  if (!/@salesforce\/mcp\b/.test(cmd) || /(?:^|\s)--orgs(?:\s|=|$)/.test(cmd)) return cmd;
+  const cli = ((project && project.integrationConfig) || {}).salesforceCli || {};
+  const alias = String(cli.targetOrg || (project && project.sfOrg) || '').trim();
+  const org = /^[A-Za-z0-9._@-]+$/.test(alias) ? alias : 'ALLOW_ALL_ORGS';
+  let next = `${cmd} --orgs ${org}`;
+  if (!/(?:^|\s)--toolsets(?:\s|=|$)/.test(next)) next += ' --toolsets orgs,data';
+  if (!/(?:^|\s)--no-telemetry(?:\s|$)/.test(next)) next += ' --no-telemetry';
+  return next;
+}
+
 function mcpSettings(project) {
   const fromEnv = salesforceMcpSettings(project.credentialRef) || {};
   const fromCfg = (project.integrationConfig && project.integrationConfig.salesforceMcp) || {};
   return {
     url: fromEnv.url || fromCfg.url || '',
-    command: fromEnv.command || fromCfg.command || '',
+    command: salesforceMcpCommand(fromEnv.command || fromCfg.command || '', project),
     timeoutMs: Number(fromEnv.timeoutMs || fromCfg.timeoutMs || 20000),
   };
 }
@@ -33,7 +46,7 @@ class SalesforceMcpAdapter {
       code: 'SALESFORCE_MCP_NOT_CONFIGURED',
       title: require('../config').SF_UNAVAILABLE_MESSAGE,
       cause: 'No Salesforce MCP URL or command is configured for this project.',
-      action: 'On Connections, set an MCP HTTP URL (Streamable HTTP) or a stdio command such as `npx -y @salesforce/mcp`, then Test connections.',
+      action: 'On Connections, set an MCP HTTP URL or a stdio command such as `npx -y @salesforce/mcp@0.30.15 --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry`, then Test connections. Log in with Salesforce CLI first so that org alias exists.',
       category: 'configuration',
       evidence: [require('../config').SF_UNAVAILABLE_MESSAGE],
     };
@@ -197,4 +210,4 @@ class HybridSalesforce {
   }
 }
 
-module.exports = { SalesforceMcpAdapter, HybridSalesforce, mcpSettings };
+module.exports = { SalesforceMcpAdapter, HybridSalesforce, mcpSettings, salesforceMcpCommand };

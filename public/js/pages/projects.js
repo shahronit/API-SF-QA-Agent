@@ -422,7 +422,7 @@
               <div class="adv-body">
                 <div class="form-grid">
                   <label class="field full"><span>MCP HTTP URL</span><input class="input mono" name="mcpUrl" value="${mcp.url || ''}" placeholder="http://127.0.0.1:7443/mcp"><small>Streamable HTTP MCP for live describe/SOQL.</small></label>
-                  <label class="field full"><span>MCP stdio command</span><input class="input mono" name="mcpCommand" value="${mcp.command || ''}" placeholder="npx -y @salesforce/mcp"></label>
+                  <label class="field full"><span>MCP stdio command</span><input class="input mono" name="mcpCommand" value="${mcp.command || ''}" placeholder="npx -y @salesforce/mcp@0.30.15 --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry"></label>
                   <label class="field"><span>CLI org alias</span><input class="input mono" name="cliTarget" value="${(conn.salesforceCli && conn.salesforceCli.targetOrg) || p.sfOrg || ''}"></label>
                   <label class="field"><span>API version</span><input class="input mono" name="apiVersionAdv" value="${p.apiVersion || '62.0'}"></label>
                   <label class="field"><span>Credential prefix (optional)</span><input class="input mono" name="credentialRef" value="${p.credentialRef || ''}" placeholder="ACME_QA"><small>Only if you use a connected app in .env. Browser login does not need this.</small></label>
