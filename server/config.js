@@ -77,8 +77,8 @@ function salesforceCredentials(ref, variant = '') {
 
 function jiraCredentials(ref) {
   const p = ref ? `JIRA_${normRef(ref)}_` : 'JIRA_';
-  const email = env(p + 'EMAIL') || env('JIRA_EMAIL');
-  const token = env(p + 'API_TOKEN') || env('JIRA_API_TOKEN');
+  const email = [env(p + 'EMAIL'), env('JIRA_EMAIL')].find(isUsableCredential) || '';
+  const token = [env(p + 'API_TOKEN'), env('JIRA_API_TOKEN')].find(isUsableCredential) || '';
   if (!email || !token) return null;
   return { email, token };
 }

@@ -7,6 +7,7 @@ const { repo, all, get, now, audit, nextId, transaction, run } = require('../db'
 const { config, credentialStatus, salesforceCredentials, salesforceMcpSettings, normRef, secretValues, isUsableCredential } = require('../config');
 const { salesforceFor, jiraFor, commerceFor, commerceEnabled, metadataLabel, postmanFor, playwrightFor, httpFor, cursorFor, geminiFor } = require('../connectors');
 const { connectionStatus: commerceConnectionStatus } = require('../connectors/commerce-cloud');
+const { connectionStatus: jiraConnectionStatus } = require('../connectors/jira');
 const { detectCursorBin } = require('../connectors/cursor-cli');
 const { detectGeminiBin } = require('../connectors/gemini-cli');
 const { SalesforceCliAdapter, orgAlias } = require('../connectors/salesforce-cli');
@@ -38,7 +39,15 @@ function validateProject(p, partial = false) {
       throw new HttpError(400, 'Instance URL must be an https:// Salesforce or Commerce Cloud host, e.g. https://acme--qa.sandbox.my.salesforce.com', { action: 'Use the org login URL, My Domain, sandbox, or an SFCC Business Manager host.' });
     }
   }
-  if (p.jiraUrl && !/^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(p.jiraUrl)) throw new HttpError(400, 'Jira URL must be an https:// origin, e.g. https://acme.atlassian.net');
+  if (p.jiraUrl) {
+    let origin = '';
+    try {
+      const u = new URL(String(p.jiraUrl).trim());
+      if (u.protocol === 'https:' && u.hostname) origin = u.origin;
+    } catch { /* not a URL */ }
+    if (!origin) throw new HttpError(400, 'Jira URL must be an https:// site, e.g. https://acme.atlassian.net');
+    p.jiraUrl = origin;
+  }
   if (p.mode !== undefined && !['demo', 'live'].includes(p.mode)) throw new HttpError(400, 'Mode must be "demo" or "live".');
   if (p.credentialRef && !/^[A-Za-z0-9_]{1,40}$/.test(p.credentialRef)) throw new HttpError(400, 'Credential prefix may contain letters, digits and underscores only.');
   for (const k of Object.keys(p)) {
@@ -129,7 +138,7 @@ function projectView(p) {
     stats: { tests: stats.tests, lastRun: last || null, passRate: last && last.passed + last.failed ? Math.round((last.passed / (last.passed + last.failed)) * 1000) / 10 : null },
     connection: {
       salesforce: sf,
-      jira: p.mode === 'demo' ? { status: 'demo', label: 'Demo Jira' } : cs.jira.configured && p.jiraUrl ? { status: 'configured', label: 'Credentials configured' } : { status: 'unavailable', label: 'Jira is not configured — defects can be drafted but not created.' },
+      jira: jiraConnectionStatus({ mode: p.mode, lastTest: ((p.integrationConfig || {}).jira || {}).lastTest }),
       commerce,
       postman: (() => {
         const pmCfg = (p.integrationConfig && p.integrationConfig.postman) || {};
@@ -331,9 +340,25 @@ route('POST', '/api/projects/:id/connection/test', async (ctx) => {
   }
   if (want('jira')) {
     const jira = jiraFor(p);
+    if (jira.useCredentials) jira.useCredentials((ctx.body && ctx.body.jira) || {});
     try {
       out.jira = jira.available ? await jira.testConnection() : { ok: false, ...jira.unavailableExplanation() };
     } catch (e) { out.jira = { ok: false, ...(e.explanation || { title: e.message }) }; }
+    if (p.mode !== 'demo' && out.jira) {
+      const ic = { ...(p.integrationConfig || {}) };
+      ic.jira = {
+        ...(ic.jira || {}),
+        lastTest: {
+          ok: Boolean(out.jira.ok),
+          at: now(),
+          title: String(out.jira.title || (out.jira.ok ? 'Connected' : 'Not connected')).slice(0, 180),
+          ...(out.jira.cause ? { cause: String(out.jira.cause).slice(0, 240) } : {}),
+          ...(out.jira.action ? { action: String(out.jira.action).slice(0, 240) } : {}),
+        },
+      };
+      repo.update('projects', p.id, { integrationConfig: ic, updatedAt: now() });
+      p.integrationConfig = ic;
+    }
   }
   if (want('commerce')) {
     const commerce = commerceFor(p);
@@ -582,8 +607,10 @@ route('POST', '/api/projects/:id/connection/secrets', (ctx) => {
   }
   const jira = b.jira || {};
   const jp = jiraRef ? `JIRA_${jiraRef}_` : 'JIRA_';
-  if (jira.email) pairs[`${jp}EMAIL`] = jira.email;
-  if (jira.apiToken) pairs[`${jp}API_TOKEN`] = jira.apiToken;
+  const jiraEmail = providedCredential(jira.email, 'Jira email');
+  const jiraToken = providedCredential(jira.apiToken, 'Jira API token');
+  if (jiraEmail) pairs[`${jp}EMAIL`] = jiraEmail;
+  if (jiraToken) pairs[`${jp}API_TOKEN`] = jiraToken;
   const cc = b.commerce || {};
   const ccClientId = providedCredential(cc.clientId, 'Commerce client id');
   const ccClientSecret = providedCredential(cc.clientSecret, 'Commerce client secret');

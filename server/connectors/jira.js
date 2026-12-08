@@ -74,13 +74,26 @@ class JiraConnector {
     this.baseUrl = String(project.jiraUrl || '').replace(/\/$/, '');
   }
 
-  get available() { return Boolean(this.creds && this.baseUrl); }
+  /** Use an email and token typed on this test. A blank field keeps the stored value. */
+  useCredentials(next) {
+    if (!next || typeof next !== 'object') return;
+    const email = String(next.email || '').trim();
+    const token = String(next.apiToken || next.token || '').trim();
+    if (!email && !token) return;
+    const prev = this.creds || {};
+    const nextEmail = email || prev.email || '';
+    const nextToken = token || prev.token || '';
+    if (!nextEmail || !nextToken) return;
+    this.creds = { email: nextEmail, token: nextToken };
+  }
+
+  get available() { return Boolean(this.creds && this.creds.email && this.creds.token && this.baseUrl); }
 
   unavailableExplanation() {
     return {
       code: 'JIRA_NOT_CONFIGURED', title: 'Jira connection is unavailable for this project',
       cause: !this.baseUrl ? 'The project has no Jira URL configured.' : 'No Jira API credentials found (JIRA_EMAIL / JIRA_API_TOKEN or a project-specific prefix).',
-      action: 'Set the Jira URL in project configuration and add JIRA_EMAIL / JIRA_API_TOKEN to .env, then restart.', category: 'configuration', evidence: [],
+      action: 'Enter the Jira site, email and API token on Connections, then Test connection.', category: 'configuration', evidence: [],
     };
   }
 
@@ -192,4 +205,11 @@ class JiraConnector {
   }
 }
 
-module.exports = { JiraConnector, toAdf, adfToText, splitAcceptance };
+/** Live Jira is Connected only after a test succeeds. Demo stays Demo. */
+function connectionStatus({ mode, lastTest }) {
+  if (mode === 'demo') return { status: 'demo', label: 'Demo Jira' };
+  if (lastTest && lastTest.ok === true) return { status: 'connected', label: 'Connected' };
+  return { status: 'unavailable', label: 'Not connected' };
+}
+
+module.exports = { JiraConnector, toAdf, adfToText, splitAcceptance, connectionStatus };

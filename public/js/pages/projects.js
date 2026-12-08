@@ -271,7 +271,9 @@
       <div data-tabs></div><div data-pane></div>`);
     const TABS = [{ id: 'overview', label: 'Overview' }, { id: 'connection', label: 'Connections' }, { id: 'integration', label: 'Other systems' }, { id: 'business', label: 'Business rules' }, { id: 'testdata', label: 'Test data' }, { id: 'notifications', label: 'Notifications' }];
     const connUi = { sf: 'status', pm: 'status', pw: 'status', jira: 'status', cc: 'status', cursor: 'status', gemini: 'status' };
-    const lastTest = { salesforce: null, postman: null, playwright: null, jira: null, commerce: null, cursor: null, gemini: null };
+    const savedJiraTest = ((p.integrationConfig || {}).jira || {}).lastTest || null;
+    const savedCcTest = ((p.integrationConfig || {}).commerce || {}).lastTest || null;
+    const lastTest = { salesforce: null, postman: null, playwright: null, jira: savedJiraTest, commerce: savedCcTest, cursor: null, gemini: null };
     // Kept per project for this browser session: the page re-renders after an import, and the result stays visible.
     const lastEnvImport = envImportResults[id] || (envImportResults[id] = { result: null, error: null });
     // The server sends a checklist: every key with Set / Empty, the value for plain settings
@@ -1198,11 +1200,41 @@
         }
       } catch (err) { toastError(err); }
     }));
+    async function saveJira({ quiet = false } = {}) {
+      const email = String(val('jiraEmail') || '').trim();
+      const apiToken = String(val('jiraApiToken') || '').trim();
+      await api.put(`/api/projects/${p.id}/connection`, { jiraUrl: val('jiraUrl'), jiraProjectKey: val('jiraProjectKey'), jiraCredentialRef: val('jiraCredentialRef') });
+      if (email || apiToken) {
+        if (!conn.loopback) {
+          const err = new Error('The Jira email and API token were not stored.');
+          err.info = { action: 'Open this app at the http://127.0.0.1 address from npm start, then save again. Or set JIRA_EMAIL and JIRA_API_TOKEN in .env and restart.' };
+          throw err;
+        }
+        const saved = await api.post(`/api/projects/${p.id}/connection/secrets`, { jiraCredentialRef: val('jiraCredentialRef'), jira: { email, apiToken } });
+        const keys = (saved && saved.keys) || [];
+        if (email && !keys.some((k) => String(k).endsWith('EMAIL'))) {
+          const err = new Error('The Jira email was not stored.');
+          err.info = { action: 'Paste the Atlassian account email, then save again.' };
+          throw err;
+        }
+        if (apiToken && !keys.some((k) => String(k).endsWith('API_TOKEN'))) {
+          const err = new Error('The Jira API token was not stored.');
+          err.info = { action: 'Paste the API token itself, with no spaces, then save again.' };
+          throw err;
+        }
+        clearSecrets(['jiraEmail', 'jiraApiToken']);
+      }
+      if (!quiet) toast('Jira connection saved.', 'ok');
+      await reloadConn();
+    }
     on(view, 'click', '[data-act=test-jira]', (e, el) => withBusy(el, async () => {
       try {
-        const r = await api.post(`/api/projects/${p.id}/connection/test?target=jira`);
+        const email = val('jiraEmail');
+        const apiToken = val('jiraApiToken');
+        if (connUi.jira !== 'status') await saveJira({ quiet: true });
+        const r = await api.post(`/api/projects/${p.id}/connection/test?target=jira`, { jira: { email, apiToken } });
         lastTest.jira = r.jira;
-        showOut('jira', resultCallout(plainOther('Jira', r.jira)));
+        await reloadConn();
       } catch (err) { showOut('jira', errorBox(err)); }
     }));
     on(view, 'click', '[data-act=test-cc]', (e, el) => withBusy(el, async () => {
@@ -1241,15 +1273,7 @@
       } catch (err) { toastError(err, 'Salesforce connection not saved'); }
     }));
     on(view, 'click', '[data-act=save-jira]', (e, el) => withBusy(el, async () => {
-      try {
-        await api.put(`/api/projects/${p.id}/connection`, { jiraUrl: val('jiraUrl'), jiraProjectKey: val('jiraProjectKey'), jiraCredentialRef: val('jiraCredentialRef') });
-        if (conn.loopback && (val('jiraEmail') || val('jiraApiToken'))) {
-          await api.post(`/api/projects/${p.id}/connection/secrets`, { jiraCredentialRef: val('jiraCredentialRef'), jira: { email: val('jiraEmail'), apiToken: val('jiraApiToken') } });
-          clearSecrets(['jiraEmail', 'jiraApiToken']);
-        }
-        toast('Jira connection saved.', 'ok');
-        await reloadConn();
-      } catch (err) { toastError(err, 'Jira connection not saved'); }
+      try { await saveJira(); } catch (err) { toastError(err, 'Jira connection not saved'); }
     }));
     on(view, 'click', '[data-act=save-pm]', (e, el) => withBusy(el, async () => {
       try {

@@ -243,3 +243,16 @@ test('salesforceFor demo is unchanged (simulator, not MCP)', () => {
   const sf = salesforceFor(project());
   assert.equal(sf.kind, 'demo');
 });
+
+test('jira is connected only after a successful test, and a typed email and token are used', () => {
+  const { connectionStatus, JiraConnector } = require('../connectors/jira');
+  assert.equal(connectionStatus({ mode: 'demo' }).status, 'demo');
+  assert.equal(connectionStatus({ mode: 'live' }).status, 'unavailable');
+  assert.equal(connectionStatus({ mode: 'live', lastTest: { ok: false } }).label, 'Not connected');
+  assert.equal(connectionStatus({ mode: 'live', lastTest: { ok: true } }).status, 'connected');
+  const c = new JiraConnector({ jiraUrl: 'https://acme.atlassian.net/', jiraCredentialRef: 'JIRASTATUS' });
+  c.useCredentials({ email: 'qa@example.com', apiToken: 'jira-token-value' });
+  assert.equal(c.available, true);
+  assert.equal(c.creds.email, 'qa@example.com');
+  assert.equal(c.baseUrl, 'https://acme.atlassian.net');
+});
