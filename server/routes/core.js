@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { route, HttpError, required } = require('../http');
 const { repo, all, get, now, audit, nextId, transaction, run } = require('../db');
-const { config, credentialStatus, salesforceCredentials, salesforceMcpSettings, normRef, secretValues } = require('../config');
+const { config, credentialStatus, salesforceCredentials, salesforceMcpSettings, normRef, secretValues, isUsableCredential } = require('../config');
 const { salesforceFor, jiraFor, commerceFor, commerceEnabled, metadataLabel, postmanFor, playwrightFor, httpFor, cursorFor, geminiFor } = require('../connectors');
 const { detectCursorBin } = require('../connectors/cursor-cli');
 const { detectGeminiBin } = require('../connectors/gemini-cli');
@@ -531,6 +531,19 @@ route('PUT', '/api/projects/:id/connection', (ctx) => {
   return projectView(repo.get('projects', p.id));
 });
 
+/** A credential the user typed. Empty means "leave what is stored". Description text and spaced values are refused. */
+function providedCredential(value, label) {
+  if (value === undefined || value === null) return undefined;
+  const s = String(value).trim();
+  if (!s) return undefined;
+  if (!isUsableCredential(s)) {
+    throw new HttpError(400, `${label} was not stored.`, {
+      action: 'Paste the credential itself. A sentence, a value with spaces, or a {{variable}} is not saved.',
+    });
+  }
+  return s;
+}
+
 route('POST', '/api/projects/:id/connection/secrets', (ctx) => {
   if (!isLoopback(ctx) || (config.host !== '127.0.0.1' && config.host !== 'localhost')) {
     throw new HttpError(403, 'Saving credentials to .env is only allowed when this server is bound to loopback and the request comes from this machine.', {
@@ -560,9 +573,16 @@ route('POST', '/api/projects/:id/connection/secrets', (ctx) => {
   if (jira.email) pairs[`${jp}EMAIL`] = jira.email;
   if (jira.apiToken) pairs[`${jp}API_TOKEN`] = jira.apiToken;
   const cc = b.commerce || {};
+  const ccClientId = providedCredential(cc.clientId, 'Commerce client id');
+  const ccClientSecret = providedCredential(cc.clientSecret, 'Commerce client secret');
+  if ((ccClientId || ccClientSecret) && !ccRef) {
+    throw new HttpError(400, 'Commerce credentials were not stored.', {
+      action: 'Enter a credential prefix (for example GW) on Commerce Cloud, then save again.',
+    });
+  }
   if (ccRef) {
-    if (cc.clientId) pairs[`SFCC_${ccRef}_CLIENT_ID`] = cc.clientId;
-    if (cc.clientSecret) pairs[`SFCC_${ccRef}_CLIENT_SECRET`] = cc.clientSecret;
+    if (ccClientId) pairs[`SFCC_${ccRef}_CLIENT_ID`] = ccClientId;
+    if (ccClientSecret) pairs[`SFCC_${ccRef}_CLIENT_SECRET`] = ccClientSecret;
   }
   const postman = b.postman || {};
   const pmRef = sfRef ? `POSTMAN_${sfRef}_` : 'POSTMAN_';

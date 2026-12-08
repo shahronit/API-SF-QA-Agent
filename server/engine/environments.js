@@ -44,7 +44,8 @@ function normalizeValues(values) {
   const rows = Array.isArray(values) ? values : Object.entries(values || {}).map(([key, value]) => ({ key, value, enabled: true, secret: false }));
   return rows.map((v) => ({
     key: String((v && v.key) || '').trim(),
-    value: v && v.value !== undefined && v.value !== null ? String(v.value) : '',
+    // Trim so a pasted secret (trailing newline or space) is stored as the credential, not as description text.
+    value: v && v.value !== undefined && v.value !== null ? String(v.value).trim() : '',
     enabled: v && v.enabled === false ? false : true,
     secret: Boolean(v && (v.secret || v.type === 'secret')),
   })).filter((v) => v.key);

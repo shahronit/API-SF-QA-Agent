@@ -347,7 +347,7 @@
             const values = [];
             for (const tr of body.querySelectorAll('[data-env-row]')) {
               const key = tr.querySelector('[data-k]').value.trim();
-              const value = tr.querySelector('[data-v]').value;
+              const value = tr.querySelector('[data-v]').value.trim();
               if (!key) { if (value) { err.innerHTML = String(errorBox({ message: 'A value has no name.', info: { action: 'Give every value a name, or remove the row.' } }, { compact: true })); return; } continue; }
               if (seen.has(key)) { err.innerHTML = String(errorBox({ message: `“${key}” appears twice.`, info: { action: 'Keep one row per name.' } }, { compact: true })); return; }
               seen.add(key);
@@ -357,10 +357,11 @@
               else values.push({ ...row, value });
             }
             try {
-              await api.put(`/api/lab/environments/${encodeURIComponent(env.id)}?view=checklist`, { name: el.querySelector('[data-env-name-input]').value.trim(), values });
+              const saved = await api.put(`/api/lab/environments/${encodeURIComponent(env.id)}?view=checklist`, { name: el.querySelector('[data-env-name-input]').value.trim(), values });
               close();
-              toast('Environment saved. The next run uses these values.', 'ok', 'Environment updated');
-              await loadEnvFiles();
+              const n = (saved.credentialsStored || []).length;
+              toast(n ? `Environment saved. ${n} connection credential${n === 1 ? '' : 's'} stored.` : 'Environment saved. The next run uses these values.', 'ok', 'Environment updated');
+              await reloadConn();
             } catch (ex) { err.innerHTML = String(errorBox(ex, { compact: true })); }
           }));
         },
@@ -927,6 +928,41 @@
       await QA.state.reloadProjects();
       draw();
     };
+    /** Persist Commerce Cloud fields, and client id / secret when they were typed. */
+    async function saveCc({ quiet = false } = {}) {
+      const clientId = String(val('ccClientId') || '');
+      const clientSecret = String(val('ccClientSecret') || '');
+      await api.put(`/api/projects/${p.id}/connection`, {
+        commerce: {
+          enabled: Boolean(val('ccEnabled')), host: val('ccHost'), siteId: val('ccSiteId'), orgId: val('ccOrgId'),
+          shortCode: val('ccShortCode'), ocapiVersion: val('ccOcapiVersion'), credentialRef: val('ccCredentialRef'), sampleProductId: val('ccSampleProductId'),
+        },
+      });
+      if (clientId || clientSecret) {
+        if (!conn.loopback) {
+          const err = new Error('The client id and secret were not stored.');
+          err.info = { action: 'Open this app at the http://127.0.0.1 address from npm start, then save again. Or set SFCC_<PREFIX>_CLIENT_ID and SFCC_<PREFIX>_CLIENT_SECRET in .env and restart.' };
+          throw err;
+        }
+        const saved = await api.post(`/api/projects/${p.id}/connection/secrets`, {
+          commerce: { credentialRef: val('ccCredentialRef'), clientId, clientSecret },
+        });
+        const keys = (saved && saved.keys) || [];
+        if (clientSecret && !keys.some((k) => String(k).endsWith('CLIENT_SECRET'))) {
+          const err = new Error('The client secret was not stored.');
+          err.info = { action: 'Paste the secret itself, with no spaces or description text, then save again.' };
+          throw err;
+        }
+        if (clientId && !keys.some((k) => String(k).endsWith('CLIENT_ID') && !String(k).endsWith('CLIENT_SECRET'))) {
+          const err = new Error('The client id was not stored.');
+          err.info = { action: 'Paste the client id itself, then save again.' };
+          throw err;
+        }
+        clearSecrets(['ccClientId', 'ccClientSecret']);
+      }
+      if (!quiet) toast('Commerce Cloud connection saved.', 'ok');
+      await reloadConn();
+    }
     on(view, 'change', '[data-import-env]', (e, el) => withBusy(el, async () => {
       const f = el.files && el.files[0];
       if (!f) return;
@@ -1169,6 +1205,7 @@
     }));
     on(view, 'click', '[data-act=test-cc]', (e, el) => withBusy(el, async () => {
       try {
+        if (connUi.cc !== 'status') await saveCc({ quiet: true });
         const r = await api.post(`/api/projects/${p.id}/connection/test?target=commerce`);
         lastTest.commerce = r.commerce;
         showOut('cc', resultCallout(plainOther('Commerce Cloud', r.commerce)));
@@ -1265,20 +1302,7 @@
       } catch (err) { toastError(err, 'Document not removed'); }
     }));
     on(view, 'click', '[data-act=save-cc]', (e, el) => withBusy(el, async () => {
-      try {
-        await api.put(`/api/projects/${p.id}/connection`, {
-          commerce: {
-            enabled: Boolean(val('ccEnabled')), host: val('ccHost'), siteId: val('ccSiteId'), orgId: val('ccOrgId'),
-            shortCode: val('ccShortCode'), ocapiVersion: val('ccOcapiVersion'), credentialRef: val('ccCredentialRef'), sampleProductId: val('ccSampleProductId'),
-          },
-        });
-        if (conn.loopback && (val('ccClientId') || val('ccClientSecret'))) {
-          await api.post(`/api/projects/${p.id}/connection/secrets`, { commerce: { credentialRef: val('ccCredentialRef'), clientId: val('ccClientId'), clientSecret: val('ccClientSecret') } });
-          clearSecrets(['ccClientId', 'ccClientSecret']);
-        }
-        toast('Commerce Cloud connection saved.', 'ok');
-        await reloadConn();
-      } catch (err) { toastError(err, 'Commerce Cloud connection not saved'); }
+      try { await saveCc(); } catch (err) { toastError(err, 'Commerce Cloud connection not saved'); }
     }));
     on(view, 'click', '[data-act=sync-jira]', (e, el) => withBusy(el, async () => {
       try {

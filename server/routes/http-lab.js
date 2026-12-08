@@ -6,6 +6,8 @@ const { route, HttpError, sse, raw, required } = require('../http');
 const { repo, now, audit } = require('../db');
 const { projectFrom } = require('./util');
 const envs = require('../engine/environments');
+const { persistEnvironmentCredentials } = require('../engine/env-apply');
+const { config } = require('../config');
 const cookies = require('../engine/cookie-jar');
 const curl = require('../engine/curl');
 const lab = require('../engine/http-lab');
@@ -34,8 +36,11 @@ route('GET', '/api/lab/environments', (ctx) => {
     items: envs.list(p.id).map((e) => ({
       ...e,
       values: envs.normalizeValues(e.values).map((v) => {
+        const trimmed = String(v.value || '').trim();
         const hide = v.secret || envs.isPrivate(v.key, v.value);
-        return { ...v, value: hide ? '' : v.value, secret: hide || v.secret };
+        const placeholder = envs.isDescriptionCredential(v.key, v.value);
+        const set = Boolean(trimmed) && !/^\{\{[^}]+\}\}$/.test(trimmed) && !placeholder;
+        return { ...v, value: hide ? '' : v.value, secret: hide || v.secret, set, placeholder };
       }),
     })),
     activeId,
@@ -61,8 +66,13 @@ route('PUT', '/api/lab/environments/:id', (ctx) => {
     if (clash) throw new HttpError(409, `Another environment on this project is already named “${name}”.`, { action: 'Choose a different name, or delete the other environment first.' });
   }
   const next = envs.update(row.id, body);
-  audit('explorer', 'environment.updated', { user: ctx.user, projectId: row.projectId, detail: { name: next.name, keys: (next.values || []).length } });
-  return ctx.query.view === 'checklist' ? envs.checklist(next) : next;
+  const ip = String((ctx.req.socket && ctx.req.socket.remoteAddress) || '');
+  const loopback = (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1')
+    && (config.host === '127.0.0.1' || config.host === 'localhost');
+  const credentialsStored = persistEnvironmentCredentials(repo.get('projects', row.projectId), next.values, { loopback });
+  audit('explorer', 'environment.updated', { user: ctx.user, projectId: row.projectId, detail: { name: next.name, keys: (next.values || []).length, credentialsStored } });
+  const view = ctx.query.view === 'checklist' ? envs.checklist(next) : next;
+  return { ...view, credentialsStored };
 });
 
 route('POST', '/api/lab/environments/:id/duplicate', (ctx) => {

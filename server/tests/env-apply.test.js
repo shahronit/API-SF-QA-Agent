@@ -4,7 +4,7 @@ process.env.SEED_DEMO = 'false';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { repo, now } = require('../db');
-const { applyEnvironmentToProject, credentialEnvPairs } = require('../engine/env-apply');
+const { applyEnvironmentToProject, credentialEnvPairs, persistEnvironmentCredentials } = require('../engine/env-apply');
 const envs = require('../engine/environments');
 
 function projectRow(id, extra = {}) {
@@ -202,4 +202,39 @@ test('applyEnvironmentToProject does not clobber filled connections unless overw
   }, { fillEmptyOnly: false });
   assert.equal(over.project.sfOrg, 'other--qa');
   assert.equal(over.project.integrationConfig.http.baseUrl, 'https://other.example');
+});
+
+test('a typed SLAS secret replaces description text and is ready to store', () => {
+  const p = projectRow('PRJ-SLAS-STORE', {
+    credentialRef: 'GW',
+    integrationConfig: { commerce: { enabled: true, credentialRef: 'GW' } },
+  });
+  repo.insert('projects', p);
+  const row = envs.create(p.id, {
+    name: 'Shop',
+    values: [
+      { key: 'private_client_id', value: 'Private client when client was created in SLAS' },
+      { key: 'private_client_secret', value: 'The private client secret from SLAS admin' },
+      { key: 'siteId', value: 'PCL' },
+    ],
+  });
+  assert.equal(envs.valuesToMap(row.values).private_client_secret, undefined);
+  const next = envs.update(row.id, {
+    values: [
+      { key: 'private_client_id', value: '  aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee  ' },
+      { key: 'private_client_secret', value: 'slas-secret-0001\n' },
+      { key: 'siteId', value: 'PCL' },
+    ],
+  });
+  const map = envs.valuesToMap(next.values);
+  assert.equal(map.private_client_id, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  assert.equal(map.private_client_secret, 'slas-secret-0001');
+  const secret = envs.checklist(next).values.find((v) => v.key === 'private_client_secret');
+  assert.equal(secret.set, true);
+  assert.equal(secret.placeholder, false);
+  assert.equal(secret.value, '');
+  const pairs = credentialEnvPairs(p, map, { fillEmptyOnly: true, ref: 'GW' });
+  assert.equal(pairs.pairs.SFCC_GW_CLIENT_ID, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  assert.equal(pairs.pairs.SFCC_GW_CLIENT_SECRET, 'slas-secret-0001');
+  assert.deepEqual(persistEnvironmentCredentials(p, next.values, { loopback: true }), []);
 });

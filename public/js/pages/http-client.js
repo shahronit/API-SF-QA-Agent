@@ -44,7 +44,7 @@
       ${list.map((r) => h`<div class="kv-row" data-kv-row>
         <label class="kv-on" title="Enabled"><input type="checkbox" data-k="on" ${r.enabled !== false ? 'checked' : ''}></label>
         <input class="input mono" data-k="key" placeholder="Key" value="${r.key}" title="${r.key || 'Key'}">
-        <input class="input mono" data-k="val" placeholder="Value" value="${r.value}" ${r.secret ? 'type="password"' : ''} title="${r.secret ? (r.key ? `${r.key} (secret)` : 'Secret value') : (r.value || 'Value')}">
+        <input class="input mono" data-k="val" placeholder="${r.placeholder ? 'Holds description text — type the real value' : (r.secret && r.set ? 'Stored — type to replace' : (r.secret ? 'Empty — type a value' : 'Value'))}" value="${r.value}" ${r.secret ? 'type="password"' : ''} title="${r.secret ? (r.key ? `${r.key} (secret)` : 'Secret value') : (r.value || 'Value')}">
         ${secret ? h`<label class="kv-secret" title="Secret"><input type="checkbox" data-k="secret" ${r.secret ? 'checked' : ''}>${ic('lock')}<span class="sr-only">secret</span></label>` : ''}
         ${file ? h`<select class="select" data-k="type" style="width:90px"><option value="text" ${r.type !== 'file' ? 'selected' : ''}>Text</option><option value="file" ${r.type === 'file' ? 'selected' : ''}>File</option></select>` : ''}
         <button class="btn ghost xs" data-kv-del type="button" aria-label="Remove">${ic('x')}</button>
@@ -577,9 +577,10 @@
         else if (act === 'act') { await api.post(`/api/lab/environments/${state.envId}/activate`); }
         else if (act === 'save') {
           // Secret rows come back blank from the API. An empty secret field means “leave the stored value”.
-          const values = readKv(box, 'envvals').map((r) => (r.secret && !String(r.value || '').trim() ? { ...r, keep: true } : r));
-          await api.put(`/api/lab/environments/${state.envId}`, { values });
-          toast('Environment saved.', 'ok');
+          const values = readKv(box, 'envvals').map((r) => (r.secret && !String(r.value || '').trim() ? { ...r, keep: true } : { ...r, value: String(r.value || '').trim() }));
+          const saved = await api.put(`/api/lab/environments/${state.envId}`, { values });
+          const n = (saved.credentialsStored || []).length;
+          toast(n ? `Environment saved. ${n} connection credential${n === 1 ? '' : 's'} stored.` : 'Environment saved.', 'ok');
         }
         else if (act === 'export') { await api.download(`/api/lab/environments/${state.envId}/export`, 'environment.json'); }
         drawSide();

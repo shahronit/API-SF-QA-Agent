@@ -40,7 +40,7 @@ function envMap(doc) {
     if (!v) continue;
     const key = String(v.key || v.name || '').trim();
     if (!key || v.enabled === false || v.disabled === true) continue;
-    const val = v.value === undefined || v.value === null ? '' : String(v.value);
+    const val = v.value === undefined || v.value === null ? '' : String(v.value).trim();
     if (isSecretKey(key) || v.type === 'secret') secretKeys.push(key);
     if (!val || /^\{\{/.test(val)) continue;
     out[key] = val;
@@ -179,6 +179,20 @@ function scrubProjectVariables() {
     }
   }
   return changed;
+}
+
+/**
+ * Copy usable credentials from a stored environment into `.env` when the matching key is still empty.
+ * Description sentences are omitted by valuesToMap, so they never overwrite a real secret.
+ */
+function persistEnvironmentCredentials(project, values, { loopback = false } = {}) {
+  if (!project) return [];
+  const vars = envs.valuesToMap(values);
+  const creds = credentialEnvPairs(project, vars, { fillEmptyOnly: true });
+  if (!canWriteDotEnv({ loopback }) || !Object.keys(creds.pairs).length) return [];
+  const written = upsertEnv(creds.pairs);
+  if (written.length) registerSecrets(secretValues());
+  return written;
 }
 
 function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnly = true, loopback = false, writeEnv, ctx, targetId } = {}) {
@@ -321,5 +335,5 @@ function applyEnvironmentToProject(project, raw, { user = 'system', fillEmptyOnl
 }
 
 module.exports = {
-  parseEnvDoc, envMap, isSecretKey, isPrivateVar, publicEnvironment, credentialEnvPairs, applyEnvironmentToProject, scrubProjectVariables,
+  parseEnvDoc, envMap, isSecretKey, isPrivateVar, publicEnvironment, credentialEnvPairs, persistEnvironmentCredentials, applyEnvironmentToProject, scrubProjectVariables,
 };
