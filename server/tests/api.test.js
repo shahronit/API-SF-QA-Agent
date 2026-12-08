@@ -392,6 +392,12 @@ test('approve runNow starts a run without filing defects', async () => {
   const approved = await api('POST', `/api/proposals/${proposal.id}/approve`, { runNow: true, selected: { 0: [0] } });
   assert.equal(approved.status, 200, approved.text.slice(0, 400));
   assert.ok(approved.body.tests > 0);
+  assert.ok(approved.body.suite && approved.body.suite.name);
+  assert.ok((approved.body.suite.testCaseIds || []).includes(approved.body.ids[0]));
+  const ticket = await api('GET', `/api/stories/${proposal.storyKey}?projectId=PRJ-001`);
+  assert.equal(ticket.status, 200, ticket.text.slice(0, 300));
+  assert.ok((ticket.body.tests || []).some((t) => t.id === approved.body.ids[0]), 'approved script is listed on the ticket');
+  assert.ok((ticket.body.suites || []).some((s) => (s.testCaseIds || []).includes(approved.body.ids[0])));
   assert.equal(approved.body.run && approved.body.run.started, true);
   assert.ok(approved.body.run.id);
   const run = await api('GET', `/api/runs/${approved.body.run.id}`);

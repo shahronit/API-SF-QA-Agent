@@ -28,6 +28,20 @@ function upsertStory(projectId, s, source) {
 }
 
 /** A script belongs on the ticket after the user approves it. Imported or merely attached scripts stay on Tests. */
+function suiteNameFrom(body, storyKey) {
+  const name = String((body && body.suiteName) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return name || `${storyKey} suite`;
+}
+
+function saveStorySuite(projectId, storyKey, suite) {
+  const story = repo.one('stories', 'projectId = $p AND key = $k', { p: projectId, k: storyKey });
+  if (!story) return null;
+  const suites = Array.isArray(story.suites) ? story.suites.slice() : [];
+  suites.push(suite);
+  repo.update('stories', story.id, { suites });
+  return suite;
+}
+
 function isApprovedScript(t, { demo = false, storyApproved = false } = {}) {
   const tags = Array.isArray(t.tags) ? t.tags : [];
   if (tags.includes('imported')) return false;
@@ -111,6 +125,8 @@ route('GET', '/api/stories/:key', async (ctx) => {
     }
   }
   const scenarios = repo.find('scenarios', 'projectId = $p AND storyKey = $k', { p: p.id, k: s.key }, 'ORDER BY createdAt');
+  const storedSuites = Array.isArray(s.suites) ? s.suites : [];
+  const suiteIdSet = new Set(storedSuites.flatMap((suite) => [].concat(suite.testCaseIds || [], suite.order || [])));
   const storyApproved = Boolean(get("SELECT 1 AS ok FROM proposals WHERE projectId = $p AND storyKey = $k AND status = 'approved' LIMIT 1", { p: p.id, k: s.key }));
   const tests = all('SELECT id, scenarioId, title, method, endpoint, testType, priority, status, label, lastResult, lastRunAt, tags, seq FROM test_cases WHERE projectId = $p AND storyKey = $k ORDER BY seq, id', { p: p.id, k: s.key })
     .map((t) => {
@@ -120,11 +136,23 @@ route('GET', '/api/stories/:key', async (ctx) => {
       }
       return { ...t, tags: tags || [] };
     })
-    .filter((t) => isApprovedScript(t, { demo: p.mode === 'demo', storyApproved }));
+    .filter((t) => suiteIdSet.has(t.id) || isApprovedScript(t, { demo: p.mode === 'demo', storyApproved }));
+  const known = new Set(tests.map((t) => t.id));
+  let suites = storedSuites.map((suite) => ({
+    id: suite.id,
+    name: suite.name,
+    proposalId: suite.proposalId || null,
+    testCaseIds: (suite.testCaseIds || []).filter((id) => known.has(id)),
+    order: (suite.order || suite.testCaseIds || []).filter((id) => known.has(id)),
+  })).filter((suite) => suite.testCaseIds.length);
+  if (!suites.length && tests.length) {
+    const ids = tests.map((t) => t.id);
+    suites = [{ id: null, name: 'Approved scripts', proposalId: null, testCaseIds: ids, order: ids }];
+  }
   const scenarioIds = new Set(tests.map((t) => t.scenarioId).filter(Boolean));
   const defects = repo.find('defects', 'projectId = $p AND storyKey = $k', { p: p.id, k: s.key });
   const proposals = all('SELECT id, status, createdAt, decidedAt FROM proposals WHERE projectId = $p AND storyKey = $k ORDER BY createdAt DESC LIMIT 5', { p: p.id, k: s.key });
-  return { ...s, scenarios: scenarios.filter((sc) => scenarioIds.has(sc.id)), tests, defects, proposals, coverage: storyCoverage(p.id, p.mode === 'demo')[s.key] || null, classification: classifyStory(s) };
+  return { ...s, suites, scenarios: scenarios.filter((sc) => scenarioIds.has(sc.id)), tests, defects, proposals, coverage: storyCoverage(p.id, p.mode === 'demo')[s.key] || null, classification: classifyStory(s) };
 });
 
 function loadStoryDocs(p, docIds, { includeAllIfEmpty = false } = {}) {
@@ -318,6 +346,60 @@ route('POST', '/api/stories/:key/link-tests', async (ctx) => {
   return { ...r, storyKey: story.key, linked: r.updated };
 });
 
+function suiteOrder(story, body) {
+  const allowed = new Set();
+  for (const suite of (Array.isArray(story.suites) ? story.suites : [])) {
+    for (const id of [].concat(suite.testCaseIds || [], suite.order || [])) allowed.add(id);
+  }
+  const onStory = all('SELECT id FROM test_cases WHERE projectId = $p AND storyKey = $k', { p: story.projectId, k: story.key });
+  onStory.forEach((row) => allowed.add(row.id));
+  const order = [];
+  const seen = new Set();
+  for (const raw of (body && (body.order || body.testCaseIds)) || []) {
+    const id = String(raw);
+    if (seen.has(id) || !allowed.has(id)) continue;
+    seen.add(id);
+    order.push(id);
+  }
+  if (!order.length) throw new HttpError(400, 'Keep at least one approved script in the sequence.');
+  return order;
+}
+
+route('POST', '/api/stories/:key/suites', (ctx) => {
+  const p = projectFrom(ctx);
+  const story = repo.one('stories', 'projectId = $p AND key = $k', { p: p.id, k: String(ctx.params.key || '').toUpperCase() });
+  if (!story) throw new HttpError(404, `Story ${ctx.params.key} is not on this project.`);
+  const order = suiteOrder(story, ctx.body);
+  const suite = saveStorySuite(p.id, story.key, {
+    id: nextId('SUITE', 4),
+    name: suiteNameFrom(ctx.body, story.key),
+    testCaseIds: order.slice(),
+    order,
+    createdAt: now(),
+  });
+  audit('tests', 'story.suite-saved', { user: ctx.user, projectId: p.id, detail: { storyKey: story.key, suiteId: suite && suite.id, count: order.length } });
+  return suite;
+});
+
+route('PATCH', '/api/stories/:key/suites/:suiteId', (ctx) => {
+  const p = projectFrom(ctx);
+  const story = repo.one('stories', 'projectId = $p AND key = $k', { p: p.id, k: String(ctx.params.key || '').toUpperCase() });
+  if (!story) throw new HttpError(404, `Story ${ctx.params.key} is not on this project.`);
+  const suites = Array.isArray(story.suites) ? story.suites.slice() : [];
+  const suite = suites.find((item) => item.id === ctx.params.suiteId);
+  if (!suite) throw new HttpError(404, `Suite ${ctx.params.suiteId} is not on ${story.key}.`);
+  const order = suiteOrder(story, ctx.body);
+  suite.order = order;
+  suite.testCaseIds = [...new Set([...(suite.testCaseIds || []), ...order])];
+  if (ctx.body && ctx.body.name) {
+    const name = String(ctx.body.name).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (name) suite.name = name;
+  }
+  repo.update('stories', story.id, { suites });
+  audit('tests', 'story.suite-sequenced', { user: ctx.user, projectId: p.id, detail: { storyKey: story.key, suiteId: suite.id, count: order.length } });
+  return suite;
+});
+
 route('DELETE', '/api/stories/:key/tests', (ctx) => {
   const p = projectFrom(ctx);
   const story = repo.one('stories', 'projectId = $p AND key = $k', { p: p.id, k: ctx.params.key });
@@ -433,8 +515,9 @@ route('POST', '/api/proposals/:id/approve', async (ctx) => {
   if (pr.status !== 'proposed') throw new HttpError(409, `Proposal ${pr.id} was already ${pr.status}.`, { action: 'Generate a new proposal for this story.' });
   const p = getProject(pr.projectId);
   const selected = ctx.body.selected; // { [scenarioIndex]: [testIndex,...] } or undefined = all
+  const suiteName = suiteNameFrom(ctx.body, pr.storyKey);
   const startSeq = (get('SELECT MAX(seq) AS m FROM test_cases WHERE projectId = $p', { p: p.id }).m || 0) + 100;
-  const created = { scenarios: 0, tests: 0, ids: [] };
+  const created = { scenarios: 0, tests: 0, ids: [], suite: null };
   transaction(() => {
     pr.scenarios.forEach((s, si) => {
       const picks = selected ? (selected[si] || []) : s.testCases.map((_, i) => i);
@@ -459,7 +542,12 @@ route('POST', '/api/proposals/:id/approve', async (ctx) => {
         created.ids.push(id);
       });
     });
-    repo.update('proposals', pr.id, { status: 'approved', decidedAt: now(), decision: { by: ctx.user, selected: selected || 'all', postToJira: Boolean(ctx.body.postToJira) } });
+    const suite = created.ids.length ? {
+      id: nextId('SUITE', 4), name: suiteName, proposalId: pr.id,
+      testCaseIds: created.ids.slice(), order: created.ids.slice(), createdAt: now(),
+    } : null;
+    if (suite) created.suite = saveStorySuite(p.id, pr.storyKey, suite);
+    repo.update('proposals', pr.id, { status: 'approved', decidedAt: now(), decision: { by: ctx.user, selected: selected || 'all', suiteName, testCaseIds: created.ids.slice(), postToJira: Boolean(ctx.body.postToJira) } });
   });
   audit('generation', 'suite.approved', { user: ctx.user, projectId: p.id, detail: { proposalId: pr.id, storyKey: pr.storyKey, ...created, ids: undefined } });
   require('../engine/workflow').touch(p.id, 'approve', 'completed', { proposalId: pr.id, tests: created.tests });

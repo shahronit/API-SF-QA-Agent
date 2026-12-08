@@ -280,12 +280,15 @@ async function generateAndApprove(project, storyKey, seqBase) {
   const pid = nextId('GEN', 4);
   repo.insert('proposals', { id: pid, projectId: project.id, storyKey, status: 'approved', analysis, scenarios, createdBy: 'qa.engineer', createdAt: iso(Date.now() - 15 * DAY), decidedAt: iso(Date.now() - 15 * DAY), decision: { by: 'qa.lead', selected: 'all', postToJira: true } });
   let n = 0;
+  const ids = [];
   scenarios.forEach((s, si) => {
     const scId = nextId('TS', 4);
     repo.insert('scenarios', { id: scId, projectId: project.id, storyKey, title: s.title, description: s.description, apiType: s.apiType, object: s.object, type: s.type, priority: s.priority, label: s.label, status: 'active', createdAt: iso(Date.now() - 15 * DAY), updatedAt: now() });
     s.testCases.forEach((t, ti) => {
+      const id = nextId('TC', 5);
+      ids.push(id);
       repo.insert('test_cases', {
-        id: nextId('TC', 5), projectId: project.id, scenarioId: scId, storyKey, seq: seqBase + si * 1000 + (t.seqHint || ti), title: t.title, description: t.description || null,
+        id, projectId: project.id, scenarioId: scId, storyKey, seq: seqBase + si * 1000 + (t.seqHint || ti), title: t.title, description: t.description || null,
         apiType: t.apiType || 'REST', method: t.method, endpoint: t.endpoint, auth: t.auth || 'default', headers: t.headers || {}, query: t.query || {}, body: t.body === undefined ? null : t.body, bodyRaw: t.bodyRaw || null,
         assertions: t.assertions, extract: t.extract || [], sfValidation: t.sfValidation || null, cleanup: t.cleanup || null, timeoutMs: t.timeoutMs || null, object: t.object || s.object || null,
         testType: t.testType, priority: t.priority, priorityReason: t.priorityReason, status: t.status || 'ready', label: t.label, tags: [...new Set([...(t.tags || []), 'generated', 'approved'])], automated: 1, createdAt: iso(Date.now() - 15 * DAY), updatedAt: now(),
@@ -293,6 +296,9 @@ async function generateAndApprove(project, storyKey, seqBase) {
       n++;
     });
   });
+  if (ids.length && story) {
+    repo.update('stories', story.id, { suites: [{ id: nextId('SUITE', 4), name: `${storyKey} suite`, proposalId: pid, testCaseIds: ids, order: ids.slice(), createdAt: now() }] });
+  }
   return n;
 }
 
@@ -306,10 +312,13 @@ function insertManualScenario(project, storyKey, { title, description, type, api
   const scId = nextId('TS', 4);
   repo.insert('scenarios', { id: scId, projectId: project.id, storyKey, title, description, apiType, object, type, priority: 'P2', label: 'ASSUMED', status: 'active', createdAt: iso(Date.now() - 12 * DAY), updatedAt: now() });
   let n = 0;
+  const ids = [];
   testCases.forEach((t, ti) => {
     const pr = prioritise({ ...t, apiType, object: t.object || object }, { project });
+    const id = nextId('TC', 5);
+    ids.push(id);
     repo.insert('test_cases', {
-      id: nextId('TC', 5), projectId: project.id, scenarioId: scId, storyKey, seq: seqBase + ti,
+      id, projectId: project.id, scenarioId: scId, storyKey, seq: seqBase + ti,
       title: t.title, description: t.description || null, apiType: t.apiType || apiType, method: t.method, endpoint: t.endpoint, auth: t.auth || 'default',
       headers: t.headers || {}, query: t.query || {}, body: t.body === undefined ? null : t.body, bodyRaw: t.bodyRaw || null,
       assertions: t.assertions, extract: t.extract || [], sfValidation: t.sfValidation || null, cleanup: t.cleanup || null, timeoutMs: t.timeoutMs || null, object: t.object || object,
@@ -322,6 +331,18 @@ function insertManualScenario(project, storyKey, { title, description, type, api
     const order = ['P0', 'P1', 'P2', 'P3'];
     const best = repo.find('test_cases', 'scenarioId = $s', { s: scId }).reduce((b, t) => (order.indexOf(t.priority) < order.indexOf(b) ? t.priority : b), 'P3');
     repo.update('scenarios', scId, { priority: best });
+  }
+  const story = repo.one('stories', 'projectId = $p AND key = $k', { p: project.id, k: storyKey });
+  if (ids.length && story) {
+    const suites = Array.isArray(story.suites) ? story.suites : [];
+    const last = suites[suites.length - 1];
+    if (last) {
+      last.testCaseIds = [...(last.testCaseIds || []), ...ids];
+      last.order = [...(last.order || last.testCaseIds), ...ids];
+    } else {
+      suites.push({ id: nextId('SUITE', 4), name: `${storyKey} suite`, testCaseIds: ids, order: ids.slice(), createdAt: now() });
+    }
+    repo.update('stories', story.id, { suites });
   }
   return n;
 }

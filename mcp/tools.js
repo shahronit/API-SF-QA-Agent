@@ -170,6 +170,7 @@ const TOOLS = [
         projectId: { type: 'string' },
         confirmed: { type: 'boolean', description: 'Must be true' },
         selected: { type: 'object', description: 'Optional scenario/test selection map' },
+        suiteName: { type: 'string', description: 'Name saved on the Jira ticket with the approved scripts' },
         postToJira: { type: 'boolean' },
         runNow: { type: 'boolean' },
         postResultToJira: { type: 'boolean' },
@@ -472,6 +473,7 @@ async function callTool(name, args = {}) {
         body: {
           projectId: args.projectId,
           selected: args.selected,
+          suiteName: args.suiteName,
           postToJira: Boolean(args.postToJira),
           runNow: Boolean(args.runNow),
           postResultToJira: Boolean(args.postResultToJira),

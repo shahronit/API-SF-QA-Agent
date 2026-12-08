@@ -183,10 +183,11 @@ try { db.exec('ALTER TABLE stories ADD COLUMN endpointIds TEXT'); } catch { /* a
 try { db.exec('ALTER TABLE saved_requests ADD COLUMN extra TEXT'); } catch { /* already present */ }
 try { db.exec('ALTER TABLE test_cases ADD COLUMN extra TEXT'); } catch { /* already present */ }
 try { db.exec('ALTER TABLE projects ADD COLUMN sequenceCustom INTEGER NOT NULL DEFAULT 0'); } catch { /* already present */ }
+try { db.exec('ALTER TABLE stories ADD COLUMN suites TEXT'); } catch { /* already present */ }
 
 const JSON_FIELDS = {
   projects: ['testDataConfig', 'integrationConfig', 'notificationConfig', 'businessConfig'],
-  stories: ['components', 'labels', 'endpointIds'],
+  stories: ['components', 'labels', 'endpointIds', 'suites'],
   proposals: ['analysis', 'scenarios', 'decision'],
   scenarios: ['priorityReason'],
   test_cases: ['headers', 'query', 'body', 'assertions', 'extract', 'sfValidation', 'contractRef', 'cleanup', 'tags', 'priorityReason', 'extra'],
