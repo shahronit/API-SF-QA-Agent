@@ -27,10 +27,24 @@ function upsertStory(projectId, s, source) {
   return r;
 }
 
-function storyCoverage(projectId) {
+/** A script belongs on the ticket after the user approves it. Imported or merely attached scripts stay on Tests. */
+function isApprovedScript(t, { demo = false, storyApproved = false } = {}) {
+  const tags = Array.isArray(t.tags) ? t.tags : [];
+  if (tags.includes('imported')) return false;
+  if (tags.includes('approved') || tags.includes('generated')) return true;
+  return Boolean(demo && storyApproved && t.scenarioId);
+}
+
+function approvedSql(demo) {
+  return demo
+    ? `AND IFNULL(tags, '') NOT LIKE '%"imported"%' AND (tags LIKE '%"generated"%' OR tags LIKE '%"approved"%' OR scenarioId IS NOT NULL)`
+    : `AND (tags LIKE '%"generated"%' OR tags LIKE '%"approved"%')`;
+}
+
+function storyCoverage(projectId, demo = false) {
   const rows = all(`SELECT storyKey, COUNT(*) AS tests, SUM(CASE WHEN lastResult = 'passed' THEN 1 ELSE 0 END) AS passed,
     SUM(CASE WHEN lastResult = 'failed' THEN 1 ELSE 0 END) AS failed, SUM(CASE WHEN lastResult = 'blocked' THEN 1 ELSE 0 END) AS blocked,
-    SUM(CASE WHEN lastResult IS NOT NULL THEN 1 ELSE 0 END) AS executed FROM test_cases WHERE projectId = $p GROUP BY storyKey`, { p: projectId });
+    SUM(CASE WHEN lastResult IS NOT NULL THEN 1 ELSE 0 END) AS executed FROM test_cases WHERE projectId = $p ${approvedSql(demo)} GROUP BY storyKey`, { p: projectId });
   return Object.fromEntries(rows.map((r) => [r.storyKey, r]));
 }
 
@@ -41,7 +55,7 @@ route('GET', '/api/stories', (ctx) => {
   inFilter(where, params, 'sprint', ctx.query.sprint, 'sp');
   inFilter(where, params, 'status', ctx.query.status, 'st');
   const page = paginate('stories', ctx, { where, params, sortable: ['key', 'summary', 'status', 'priority', 'sprint', 'syncedAt'], defaultSort: 'key', defaultDir: 'ASC' });
-  const cov = storyCoverage(p.id);
+  const cov = storyCoverage(p.id, p.mode === 'demo');
   const defects = Object.fromEntries(all('SELECT storyKey, COUNT(*) AS n FROM defects WHERE projectId = $p GROUP BY storyKey', { p: p.id }).map((r) => [r.storyKey, r.n]));
   page.items = page.items.map((s) => ({ ...s, coverage: cov[s.key] || { tests: 0, passed: 0, failed: 0, blocked: 0, executed: 0 }, defects: defects[s.key] || 0, classification: classifyStory(s) }));
   page.sprints = all('SELECT DISTINCT sprint FROM stories WHERE projectId = $p AND sprint IS NOT NULL ORDER BY sprint', { p: p.id }).map((r) => r.sprint);
@@ -97,17 +111,20 @@ route('GET', '/api/stories/:key', async (ctx) => {
     }
   }
   const scenarios = repo.find('scenarios', 'projectId = $p AND storyKey = $k', { p: p.id, k: s.key }, 'ORDER BY createdAt');
-  const tests = all('SELECT id, scenarioId, title, method, endpoint, testType, priority, status, label, lastResult, lastRunAt, tags FROM test_cases WHERE projectId = $p AND storyKey = $k ORDER BY seq', { p: p.id, k: s.key })
+  const storyApproved = Boolean(get("SELECT 1 AS ok FROM proposals WHERE projectId = $p AND storyKey = $k AND status = 'approved' LIMIT 1", { p: p.id, k: s.key }));
+  const tests = all('SELECT id, scenarioId, title, method, endpoint, testType, priority, status, label, lastResult, lastRunAt, tags, seq FROM test_cases WHERE projectId = $p AND storyKey = $k ORDER BY seq, id', { p: p.id, k: s.key })
     .map((t) => {
       let tags = t.tags;
       if (typeof tags === 'string') {
         try { tags = JSON.parse(tags || '[]'); } catch { tags = []; }
       }
       return { ...t, tags: tags || [] };
-    });
+    })
+    .filter((t) => isApprovedScript(t, { demo: p.mode === 'demo', storyApproved }));
+  const scenarioIds = new Set(tests.map((t) => t.scenarioId).filter(Boolean));
   const defects = repo.find('defects', 'projectId = $p AND storyKey = $k', { p: p.id, k: s.key });
   const proposals = all('SELECT id, status, createdAt, decidedAt FROM proposals WHERE projectId = $p AND storyKey = $k ORDER BY createdAt DESC LIMIT 5', { p: p.id, k: s.key });
-  return { ...s, scenarios, tests, defects, proposals, coverage: storyCoverage(p.id)[s.key] || null, classification: classifyStory(s) };
+  return { ...s, scenarios: scenarios.filter((sc) => scenarioIds.has(sc.id)), tests, defects, proposals, coverage: storyCoverage(p.id, p.mode === 'demo')[s.key] || null, classification: classifyStory(s) };
 });
 
 function loadStoryDocs(p, docIds, { includeAllIfEmpty = false } = {}) {
@@ -435,7 +452,7 @@ route('POST', '/api/proposals/:id/approve', async (ctx) => {
           headers: t.headers || {}, query: t.query || {}, body: t.body === undefined ? null : t.body, bodyRaw: t.bodyRaw || null, assertions: t.assertions || [], extract: t.extract || [],
           sfValidation: t.sfValidation || null, cleanup: t.cleanup || null, timeoutMs: t.timeoutMs || null, object: t.object || s.object || null,
           testType: t.testType, priority: t.priority, priorityReason: t.priorityReason || null, status: t.status || 'ready', label: t.label || s.label,
-          tags: [...new Set([...(t.tags || []), 'generated', `source:${(pr.analysis && pr.analysis.inputSource) || 'jira+docs'}`])], automated: 1,
+          tags: [...new Set([...(t.tags || []), 'generated', 'approved', `source:${(pr.analysis && pr.analysis.inputSource) || 'jira+docs'}`])], automated: 1,
           createdAt: now(), updatedAt: now(),
         });
         created.tests++;

@@ -288,7 +288,7 @@ async function generateAndApprove(project, storyKey, seqBase) {
         id: nextId('TC', 5), projectId: project.id, scenarioId: scId, storyKey, seq: seqBase + si * 1000 + (t.seqHint || ti), title: t.title, description: t.description || null,
         apiType: t.apiType || 'REST', method: t.method, endpoint: t.endpoint, auth: t.auth || 'default', headers: t.headers || {}, query: t.query || {}, body: t.body === undefined ? null : t.body, bodyRaw: t.bodyRaw || null,
         assertions: t.assertions, extract: t.extract || [], sfValidation: t.sfValidation || null, cleanup: t.cleanup || null, timeoutMs: t.timeoutMs || null, object: t.object || s.object || null,
-        testType: t.testType, priority: t.priority, priorityReason: t.priorityReason, status: t.status || 'ready', label: t.label, tags: t.tags || [], automated: 1, createdAt: iso(Date.now() - 15 * DAY), updatedAt: now(),
+        testType: t.testType, priority: t.priority, priorityReason: t.priorityReason, status: t.status || 'ready', label: t.label, tags: [...new Set([...(t.tags || []), 'generated', 'approved'])], automated: 1, createdAt: iso(Date.now() - 15 * DAY), updatedAt: now(),
       });
       n++;
     });
@@ -313,7 +313,7 @@ function insertManualScenario(project, storyKey, { title, description, type, api
       title: t.title, description: t.description || null, apiType: t.apiType || apiType, method: t.method, endpoint: t.endpoint, auth: t.auth || 'default',
       headers: t.headers || {}, query: t.query || {}, body: t.body === undefined ? null : t.body, bodyRaw: t.bodyRaw || null,
       assertions: t.assertions, extract: t.extract || [], sfValidation: t.sfValidation || null, cleanup: t.cleanup || null, timeoutMs: t.timeoutMs || null, object: t.object || object,
-      testType: t.testType || type, priority: t.priority || pr.priority, priorityReason: pr, status: 'ready', label: 'ASSUMED', tags: t.tags || ['manual-curated'], automated: 1,
+      testType: t.testType || type, priority: t.priority || pr.priority, priorityReason: pr, status: 'ready', label: 'ASSUMED', tags: [...new Set([...(t.tags || ['manual-curated']), 'generated', 'approved'])], automated: 1,
       createdAt: iso(Date.now() - 12 * DAY), updatedAt: now(),
     });
     n++;

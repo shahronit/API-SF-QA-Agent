@@ -308,8 +308,8 @@
     let tab = 'tests';
     const ac = String(s.acceptanceCriteria || '').split('\n').map((x) => x.replace(/^\s*[-*•]\s*/, '').trim()).filter(Boolean);
     view.innerHTML = String(h`${C.pageHead(h`<span class="mono" style="font-size:20px">${s.key}</span> ${s.summary}`, h`${s.issueType || 'Story'} · ${s.status} · ${s.priority || 'No priority'} · ${s.sprint || 'No sprint'}${s.assignee ? ` · ${s.assignee}` : ''} · synced ${fmt.ago(s.syncedAt)}`,
-        h`${s.url ? h`<a class="btn" href="${s.url}" target="_blank" rel="noopener">${ic('external')} Open in Jira</a>` : ''}<button class="btn" data-act="impact">${ic('target')} Regression impact</button><button class="btn" data-act="attach">${ic('plus')} Attach tests</button><button class="btn" data-act="run" ${cov.tests ? '' : 'disabled'}>${ic('play')} Run story tests</button><button class="btn danger-outline" data-act="del-all" ${cov.tests ? '' : 'disabled'}>${ic('trash')} Delete all generated</button><button class="btn primary" data-act="gen">${ic('wand')} Generate API tests for ${s.key}</button>`)}
-      <p class="small muted" style="margin:0 0 12px">Imported collection tests can be attached here and edited. Generate from Jira / docs only if this ticket has no tests yet — you still review and approve generated suites.</p>
+        h`${s.url ? h`<a class="btn" href="${s.url}" target="_blank" rel="noopener">${ic('external')} Open in Jira</a>` : ''}<button class="btn" data-act="impact">${ic('target')} Regression impact</button><button class="btn" data-act="sequence" ${s.tests.length ? '' : 'disabled'}>${ic('list')} Edit sequence</button><button class="btn" data-act="run" ${s.tests.length ? '' : 'disabled'}>${ic('play')} Run sequence</button><button class="btn danger-outline" data-act="del-all" ${cov.tests ? '' : 'disabled'}>${ic('trash')} Delete all generated</button><button class="btn primary" data-act="gen">${ic('wand')} Generate API tests for ${s.key}</button>`)}
+      <p class="small muted" style="margin:0 0 12px">This ticket lists only scripts you approved. Edit sequence to reorder them, then run that order. Generate a suite when you need more, and approve the ones to keep.</p>
       <div class="card" style="margin-bottom:12px"><div class="card-body">${sourcePicker('jira+docs')}</div></div>
       <div class="grid g-21">
         <div class="card"><div class="card-head"><h2>Requirement</h2></div><div class="card-body">
@@ -328,8 +328,8 @@
     const drawTabs = () => { view.querySelector('[data-tabs]').innerHTML = String(C.tabs([{ id: 'tests', label: 'Test cases', n: s.tests.length }, { id: 'scenarios', label: 'Scenarios', n: s.scenarios.length }, { id: 'defects', label: 'Defects', n: s.defects.length }, { id: 'proposals', label: 'Generation history', n: s.proposals.length }], tab)); };
     const pane = view.querySelector('[data-pane]');
     const drawPane = () => {
-      if (tab === 'tests') pane.innerHTML = String(h`${s.tests.length ? h`<div class="row wrap" style="gap:8px;margin-bottom:8px"><button class="btn xs danger-outline" data-act="del-sel">${ic('trash')} Delete selected</button><span class="small muted">Tick rows to delete one or more tests.</span></div>` : ''}
-        ${QA.ui.table({ rows: s.tests, selectable: true, rowAttrs: (r) => `data-tc="${esc(r.id)}"`, emptyState: empty({ icon: 'wand', title: 'No test cases for this story', text: 'Attach tests imported from a Postman collection, or generate a suite to review and approve.', action: h`<button class="btn primary" data-act="attach">${ic('plus')} Attach tests</button>` }), columns: [
+      if (tab === 'tests') pane.innerHTML = String(h`${s.tests.length ? h`<div class="row wrap" style="gap:8px;margin-bottom:8px"><button class="btn xs" data-act="sequence">${ic('list')} Edit sequence</button><button class="btn xs primary" data-act="run">${ic('play')} Run sequence</button><button class="btn xs danger-outline" data-act="del-sel">${ic('trash')} Delete selected</button><span class="small muted">Tick rows to reorder or run a subset. Unapproved scripts are not listed.</span></div>` : ''}
+        ${QA.ui.table({ rows: s.tests, selectable: true, rowAttrs: (r) => `data-tc="${esc(r.id)}"`, emptyState: empty({ icon: 'wand', title: 'No approved scripts for this ticket', text: 'Generate a suite, then approve the scripts you want. Only those appear here.', action: h`<button class="btn primary" data-act="gen">${ic('wand')} Generate API tests</button>` }), columns: [
         { key: 'id', label: 'Id', render: (r) => h`<span class="mono small">${r.id}</span>` },
         { key: 'title', label: 'Test case', render: (r) => h`<div class="cell-title">${r.title}${(r.tags || []).includes('imported') ? h` <span class="tag">imported</span>` : ''}</div><div class="cell-sub">${C.endpoint(r.method, r.endpoint)}</div>` },
         { key: 'testType', label: 'Type' }, { key: 'priority', label: 'Pri', render: (r) => pri(r.priority) },
@@ -386,8 +386,9 @@
       if (!ok) return;
       try { await api.post(`/api/testcases/bulk?projectId=${p.id}`, { ids, delete: true }); toast(`${ids.length} test case(s) deleted.`, 'warn'); QA.router.render(); } catch (err) { toastError(err); }
     });
-    on(view, 'click', '[data-act=attach]', () => attachTestsDialog(s, () => QA.router.render()));
-    on(view, 'click', '[data-act=run]', () => C.runDialog({ preset: { storyKey: [s.key], label: `${s.key} story tests` }, title: `Run tests for ${s.key}` }));
+    const pickedIds = () => [...pane.querySelectorAll('[data-select]:checked')].map((x) => x.dataset.select);
+    on(view, 'click', '[data-act=sequence]', () => { if (s.tests.length) openStorySequence(s, pickedIds()); });
+    on(view, 'click', '[data-act=run]', () => { if (s.tests.length) openStorySequence(s, pickedIds()); });
     on(view, 'click', '[data-act=impact]', () => QA.router.go(`/regression?story=${s.key}`));
     (async () => {
       const docsBox = view.querySelector('[data-docs]');
@@ -448,6 +449,94 @@
       } catch (e) { box.innerHTML = String(h`<div class="card-body">${errorBox(e, { compact: true })}</div>`); }
     })();
     return null;
+  }
+
+  function openStorySequence(story, ids) {
+    const p = QA.state.project;
+    const catalog = (story.tests || []).filter((t) => t.status !== 'disabled');
+    let rows = [];
+    let deps = true;
+    const caseNum = (id) => { const m = String(id || '').match(/(\d+)\s*$/); return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER; };
+    const byCase = (a, b) => caseNum(a.id) - caseNum(b.id) || String(a.id).localeCompare(String(b.id));
+    const byOrder = (a, b) => (p.sequenceCustom ? ((a.seq ?? 0) - (b.seq ?? 0) || byCase(a, b)) : byCase(a, b));
+    const paint = (el) => {
+      const ol = el.querySelector('[data-seq]');
+      const add = el.querySelector('[data-add]');
+      const have = new Set(rows.map((t) => t.id));
+      const choices = catalog.filter((t) => !have.has(t.id)).sort(byCase);
+      ol.innerHTML = String(rows.length
+        ? h`${rows.map((t) => h`<li data-id="${esc(t.id)}">
+            <span class="mono small seq-num">${t.id}</span>
+            <span class="seq-title">${method(t.method)} <b>${t.title}</b><div class="cell-sub mono small">${fmt.shortPath(t.endpoint)}</div></span>
+            <button type="button" class="btn xs" data-move="up" ${rows[0] && rows[0].id === t.id ? 'disabled' : ''}>Up</button>
+            <button type="button" class="btn xs" data-move="down" ${rows[rows.length - 1] && rows[rows.length - 1].id === t.id ? 'disabled' : ''}>Down</button>
+            <button type="button" class="btn xs" data-remove>Remove</button>
+          </li>`)}`
+        : h`<li class="small muted">No approved scripts in this sequence yet. Add one above.</li>`);
+      add.innerHTML = String(h`<option value="">Add an approved script…</option>${choices.map((t) => h`<option value="${t.id}">${t.id} · ${t.title}</option>`)}`);
+      for (const btn of el.querySelectorAll('[data-save], [data-go]')) btn.disabled = !rows.length;
+    };
+    modal({
+      title: `Run sequence · ${story.key}`,
+      size: 'wide',
+      subtitle: `${p.name}. Approved scripts only. ${p.sequenceCustom ? 'This project has a saved sequence.' : 'Default order is the test case number.'}`,
+      body: h`<div class="stack">
+        <p class="small muted">These are the scripts you approved for ${story.key}. Move, add, or remove them for this run. A setup call that is not in this list still runs just before the first case that needs a value it returns. Saving makes this the project sequence; approved scripts you leave out stay after it.</p>
+        <label class="check-row"><input type="checkbox" name="deps" checked> Include setup calls that are missing from this list</label>
+        <select class="select" data-add aria-label="Add an approved script"><option value="">Loading…</option></select>
+        <ol class="seq-list" data-seq></ol>
+      </div>`,
+      foot: h`<button class="btn" data-close>Cancel</button><button class="btn" data-save disabled>Save as project sequence</button><button class="btn primary" data-go disabled>${ic('play')} Run this order</button>`,
+      onMount(el, close) {
+        on(el, 'click', '[data-move]', (e, btn) => {
+          const id = btn.closest('[data-id]').dataset.id;
+          const i = rows.findIndex((t) => t.id === id);
+          const j = btn.dataset.move === 'up' ? i - 1 : i + 1;
+          if (i < 0 || j < 0 || j >= rows.length) return;
+          const [item] = rows.splice(i, 1);
+          rows.splice(j, 0, item);
+          paint(el);
+        });
+        on(el, 'click', '[data-remove]', (e, btn) => {
+          rows = rows.filter((t) => t.id !== btn.closest('[data-id]').dataset.id);
+          paint(el);
+        });
+        on(el, 'change', '[data-add]', (e, sel) => {
+          const t = catalog.find((x) => x.id === sel.value);
+          sel.value = '';
+          if (!t || rows.some((r) => r.id === t.id)) return;
+          rows.push(t);
+          paint(el);
+        });
+        on(el, 'change', '[name=deps]', (e, box) => { deps = box.checked; });
+        el.querySelector('[data-save]').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+          if (!rows.length) { toast('Add at least one approved script.', 'warn'); return; }
+          try {
+            const r = await api.post(`/api/testcases/reorder?projectId=${encodeURIComponent(p.id)}`, { ids: rows.map((t) => t.id) });
+            toast(`Project sequence saved. Test an API follows these ${rows.length} script(s), then the other ${Math.max(0, r.updated - rows.length)}.`, 'ok');
+            p.sequenceCustom = 1;
+            if (QA.state.project && QA.state.project.id === p.id) QA.state.project.sequenceCustom = 1;
+            close();
+            QA.router.render();
+          } catch (err) { toastError(err, 'Sequence not saved'); }
+        }));
+        el.querySelector('[data-go]').addEventListener('click', async (e) => {
+          if (!rows.length) { toast('Add at least one approved script.', 'warn'); return; }
+          const order = rows.map((t) => t.id);
+          const run = await C.startRun({
+            testCaseIds: order,
+            order,
+            resolveDependencies: deps,
+            includeDrafts: rows.some((t) => t.status === 'draft'),
+            label: `${story.key} · ${order.length} in sequence`,
+          }, e.currentTarget);
+          if (run) close();
+        });
+        const wanted = ids && ids.length ? new Set(ids) : null;
+        rows = (wanted ? catalog.filter((t) => wanted.has(t.id)) : catalog).sort(byOrder);
+        paint(el);
+      },
+    });
   }
 
   // ── Proposal review ──

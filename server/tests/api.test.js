@@ -278,7 +278,7 @@ test('imported collection tests are listed without approve and can be attached t
   assert.ok(linked.body.linked >= 1);
 
   const detail = await api('GET', `/api/stories/${story.key}?projectId=PRJ-001`);
-  assert.ok((detail.body.tests || []).some((t) => t.id === tc.id));
+  assert.ok(!(detail.body.tests || []).some((t) => t.id === tc.id), 'an imported script is not an approved ticket script');
 
   const saved = await api('PUT', `/api/testcases/${tc.id}`, { title: `${title} edited`, endpoint: '{{baseUrl}}/v1/import-exec' });
   assert.equal(saved.status, 200, saved.text.slice(0, 400));
