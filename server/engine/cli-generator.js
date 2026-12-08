@@ -418,54 +418,19 @@ async function generateProposedSuite({ project, story, sf, docs = [], openapi = 
   const src = normalizeInputSource(inputSource) || 'jira+docs';
   const useDocs = src === 'jira' ? [] : docs;
   const engine = await generateSuite({ project, story, sf, docs: useDocs, inputSource: src });
-  const notes = [];
-  const order = pickCliOrder(project);
-  const finish = (source, scenarios, extraNotes = [], cli = null) => {
-    const analysis = {
-      ...engine.analysis,
-      generator: source,
-      notes: [...(engine.analysis.notes || []), ...notes, ...extraNotes],
-    };
-    const openapiOps = src === 'jira' ? [] : openapiSummaries(project, openapi);
-    analysis.inputSource = src;
-    analysis.traceability = buildTraceability({ analysis, scenarios, source, cli, docs: useDocs, openapi: openapiOps });
-    return { analysis, scenarios, source };
+  // Cursor and Gemini rewrite the suite on every call. The built-in engine is the
+  // suite, so generating the same ticket and documents again returns the same scripts.
+  const notes = [{ label: 'ASSUMED', text: 'Scripts are produced by the built-in engine so the same ticket and documents return the same suite.' }];
+  const scenarios = engine.scenarios;
+  const analysis = {
+    ...engine.analysis,
+    generator: 'engine',
+    notes: [...(engine.analysis.notes || []), ...notes],
   };
-  for (const tool of order) {
-    const adapter = tool === 'cursor' ? cursorFor(project) : geminiFor(project);
-    const source = tool === 'cursor' ? 'cursor-cli' : 'gemini-cli';
-    if (!adapter.available) {
-      const ex = adapter.unavailableExplanation();
-      notes.push({ label: 'ASSUMED', text: `${ex.title} ${ex.action} Falling back to the built-in engine.` });
-      continue;
-    }
-    const login = await adapter.whoami();
-    if (!login.loggedIn) {
-      const ex = adapter.unavailableExplanation();
-      notes.push({ label: 'ASSUMED', text: `${ex.title} ${ex.action} Falling back to the built-in engine.` });
-      continue;
-    }
-    try {
-      const pack = buildContextPack({ project, story, engine, docs: useDocs, openapi, inputSource: src });
-      const raw = await adapter.generate(buildPrompt(pack));
-      const parsed = unwrapCliJson(raw);
-      if (!parsed) {
-        notes.push({ label: 'ASSUMED', text: `${source} did not return valid JSON. Using the built-in engine.` });
-        continue;
-      }
-      const rawScenarios = Array.isArray(parsed.scenarios) ? parsed.scenarios.length
-        : Array.isArray(parsed.testCases) ? 1 : 0;
-      const sanitized = sanitizeCliProposal(parsed, engine);
-      const scenarios = mergeWithEngine(sanitized.scenarios, engine);
-      const keptTests = sanitized.scenarios.reduce((n, s) => n + (s.testCases || []).length, 0);
-      return finish(source, scenarios, sanitized.notes, {
-        rawScenarios, keptScenarios: sanitized.scenarios.length, keptTests, droppedObjects: sanitized.dropped,
-      });
-    } catch (e) {
-      notes.push({ label: 'ASSUMED', text: `${e.title || e.message} Falling back to the built-in engine.` });
-    }
-  }
-  return finish('engine', engine.scenarios);
+  const openapiOps = src === 'jira' ? [] : openapiSummaries(project, openapi);
+  analysis.inputSource = src;
+  analysis.traceability = buildTraceability({ analysis, scenarios, source: 'engine', cli: null, docs: useDocs, openapi: openapiOps });
+  return { analysis, scenarios, source: 'engine' };
 }
 
 async function analyzeRunWithCli(project, run, failures) {

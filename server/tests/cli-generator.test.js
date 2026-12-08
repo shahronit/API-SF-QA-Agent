@@ -4,6 +4,7 @@ process.env.SEED_DEMO = 'false';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DemoSalesforce } = require('../connectors/demo-salesforce');
+const { generationBasis } = require('../engine/generator');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -112,6 +113,15 @@ test('Gemini Test connection explains a missing CLI in plain language', async ()
   assert.match(r.title, /not installed/i);
 });
 
+test('generation requires acceptance criteria or an integration document', () => {
+  const story = { key: 'UT-9', summary: 'Create a Contact', description: 'Create records.', acceptanceCriteria: '' };
+  assert.equal(generationBasis(story, [], 'jira').ok, false);
+  assert.equal(generationBasis(story, [], 'jira+docs').ok, false);
+  assert.equal(generationBasis({ ...story, acceptanceCriteria: '- returns 201' }, [], 'jira').ok, true);
+  assert.equal(generationBasis(story, [{ name: 'Map', body: 'POST /services/data/v62.0/sobjects/Contact returns 201.' }], 'jira+docs').ok, true);
+  assert.equal(generationBasis(story, [{ name: 'Map', body: '   ' }], 'docs').ok, false);
+});
+
 test('generateProposedSuite falls back to the engine when Cursor CLI is missing', async () => {
   const project = {
     id: 'UT-CLI', apiVersion: '62.0', mode: 'demo', environment: 'QA',
@@ -125,9 +135,13 @@ test('generateProposedSuite falls back to the engine when Cursor CLI is missing'
   });
   assert.equal(r.source, 'engine');
   assert.ok(r.scenarios.length > 0);
-  assert.ok(r.analysis.notes.some((n) => /not installed|built-in engine/i.test(n.text)));
   assert.equal(r.analysis.traceability.generator, 'engine');
-  assert.equal(r.analysis.traceability.fallback, true);
+  const again = await generateProposedSuite({
+    project,
+    story: { key: 'UT-1', summary: 'Create a Contact via REST API', description: 'Create Contact records.', acceptanceCriteria: '- 201 on create' },
+    sf: new DemoSalesforce(project),
+  });
+  assert.deepEqual(again.scenarios, r.scenarios);
 });
 
 test('normalizeTestCase requires a / endpoint and known auth/assertion types', () => {

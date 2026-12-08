@@ -15,7 +15,7 @@ const { apiTypeScenarios } = require('./apitypes');
 const { commerceScenarios, enabled: commerceEnabled } = require('./commerce');
 const { experienceScenarios, experienceEnabled } = require('./experience');
 const { parseAcceptance, parseDocRules, applyAcceptance } = require('./acceptance');
-const { loadFixtures, fixtureTests } = require('./org-fixtures');
+const { fixtureTests } = require('./org-fixtures');
 const { httpScenarios } = require('./http-scenarios');
 const contracts = require('./contracts');
 const { matchEndpoints, listEndpoints, usesLegacyContract } = require('./endpoints');
@@ -103,8 +103,8 @@ function sampleValue(f, { variant = 'valid', obj } = {}) {
     case 'url': return 'https://qa.example.com';
     case 'picklist': return pickValues(f)[0] || 'Other';
     case 'multipicklist': return pickValues(f)[0] || '';
-    case 'date': return iso(new Date(Date.now() + 30 * 864e5));
-    case 'datetime': return new Date(Date.now() + 864e5).toISOString();
+    case 'date': return '{{$today}}';
+    case 'datetime': return '{{$isoTimestamp}}';
     case 'boolean': return true;
     case 'currency': case 'double': case 'number': return 1500;
     case 'percent': return 50;
@@ -637,6 +637,36 @@ function docsText(docs) {
   return (docs || []).map((d) => `## ${d.name || 'Document'}\n${d.body || ''}`).join('\n\n').trim();
 }
 
+function hasAcceptanceCriteria(story) {
+  return acceptanceList(story || {}).length > 0;
+}
+
+function hasIntegrationDoc(docs) {
+  return (docs || []).some((d) => String((d && d.body) || '').trim().length > 0);
+}
+
+/**
+ * Generation is allowed only from acceptance criteria, an integration document, or both.
+ * A summary alone is not enough.
+ */
+function generationBasis(story, docs, inputSource) {
+  const src = normalizeInputSource(inputSource) || 'jira+docs';
+  const acceptance = src !== 'docs' && hasAcceptanceCriteria(story);
+  const document = src !== 'jira' && hasIntegrationDoc(docs);
+  return { src, acceptance, document, ok: acceptance || document };
+}
+
+/** Same ticket, acceptance criteria and documents always share one suffix. */
+function stableRunSuffix(story, docs) {
+  const crypto = require('node:crypto');
+  const basis = [
+    String((story && story.key) || ''),
+    String((story && story.acceptanceCriteria) || ''),
+    docsText(docs),
+  ].join('\n');
+  return crypto.createHash('sha256').update(basis).digest('hex').slice(0, 4);
+}
+
 /** Story-shaped view used as generator input for the selected source. story.key is preserved for linking. */
 function storyViewForSource(story, docs, inputSource) {
   const src = normalizeInputSource(inputSource) || 'jira+docs';
@@ -752,16 +782,10 @@ async function generateSuite({ project, story, sf, docs = [], inputSource = 'jir
     });
   }
 
-  let fixtures = {};
-  try { fixtures = await loadFixtures(sf, objects, describes); } catch { fixtures = {}; }
-
-  let commerceCatalog = null;
-  if (commerceEnabled(project) || apiTypes.some((t) => /Commerce Cloud/i.test(t))) {
-    try {
-      const commerce = require('../connectors').commerceFor(project);
-      if (commerce && typeof commerce.fetchCatalogSample === 'function') commerceCatalog = await commerce.fetchCatalogSample();
-    } catch { commerceCatalog = null; }
-  }
+  // Live record ids and catalog hits change between runs. Scripts use the saved sample product id only.
+  const fixtures = {};
+  const configuredProductId = (((project.integrationConfig || {}).commerce || {}).sampleProductId || '').trim();
+  const commerceCatalog = configuredProductId ? { productId: configuredProductId, source: 'configured' } : null;
 
   const analysis = {
     storyKey: story.key, summary: story.summary, inputSource: src, objects, operations, integration, apiTypes: [...new Set(apiTypes)],
@@ -784,12 +808,9 @@ async function generateSuite({ project, story, sf, docs = [], inputSource = 'jir
   httpScenarios(b, analysis);
   analysis.acceptanceMapped = applyAcceptance(b.scenarios, acceptance);
   try { contracts.attachToScenarios(project, b.scenarios); } catch { /* contracts table may be empty in unit tests */ }
-  // Run-scoped unique values ({{runId}}) are only unique *per run*. Two stories on the same object
-  // generate identical keys, so they collide when executed together (e.g. a full regression).
-  // Add a per-generation suffix, applied consistently across every test of this suite, so each
-  // suite owns its data. Cross-test references inside the suite keep working because they all
-  // receive the same suffix.
-  const suffix = require('node:crypto').randomBytes(2).toString('hex');
+  // {{runId}} is unique per execution. The suffix is derived from the ticket and documents
+  // so two stories do not share data keys, and generating the same ticket again is identical.
+  const suffix = stableRunSuffix(story, docs);
   const scenarios = JSON.parse(JSON.stringify(b.finish()).split('{{runId}}').join(`{{runId}}-${suffix}`));
 
   // Optional AI augmentation — only adds RECOMMENDED ideas, never executable "facts".
@@ -804,4 +825,5 @@ async function generateSuite({ project, story, sf, docs = [], inputSource = 'jir
 module.exports = {
   generateSuite, buildPayload, sampleValue, detectObjects, detectFields, OPS, recordIdVar,
   INPUT_SOURCES, normalizeInputSource, storyViewForSource, docsText,
+  hasAcceptanceCriteria, hasIntegrationDoc, generationBasis, stableRunSuffix,
 };

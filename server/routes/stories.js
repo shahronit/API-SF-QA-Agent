@@ -5,6 +5,7 @@ const { route, HttpError, required } = require('../http');
 const { repo, all, get, now, audit, nextId, transaction } = require('../db');
 const { salesforceFor, jiraFor, postmanFor } = require('../connectors');
 const { generateProposedSuite, openapiSummaries, normalizeInputSource, INPUT_SOURCES } = require('../engine/cli-generator');
+const { generationBasis } = require('../engine/generator');
 const { classifyStory } = require('../engine/classifier');
 const { checkOperation, isProduction, PRODUCTION_WARNING } = require('../engine/safety');
 const runner = require('../engine/runner');
@@ -222,6 +223,17 @@ async function proposeSuite(p, story, user, opts = {}) {
   }
   if (inputSource === 'docs' && !docs.length) {
     throw new HttpError(400, 'Select at least one integration document to generate from docs.', { action: 'Paste or upload a local integration doc on Connections or the story page, then generate again.' });
+  }
+  const basis = generationBasis(story, docs, inputSource);
+  if (!basis.ok) {
+    const onlyJira = basis.src === 'jira';
+    throw new HttpError(400, onlyJira
+      ? `${story.key} has no acceptance criteria, so no API tests were created.`
+      : `${story.key} has no acceptance criteria and no integration document, so no API tests were created.`, {
+      action: onlyJira
+        ? 'Add acceptance criteria on the ticket, or generate with an integration document as well.'
+        : 'Add acceptance criteria on the ticket, or add an integration document, then generate again.',
+    });
   }
   const openapi = inputSource === 'jira' ? [] : openapiSummaries(p);
   const { analysis, scenarios, source } = await generateProposedSuite({ project: p, story, sf, docs, openapi, inputSource });
