@@ -8,6 +8,7 @@ const { classifyLoginUrl, salesforceLoginOrigin, loginPlan, sanitizeOrgDisplay, 
 const { normaliseDescribe } = require('../connectors/salesforce');
 const { classifyFromSignals, autoConnectPatch, inferOrgKindFromProject, applyOrgKindToProject, TYPE_CORE, TYPE_EXPERIENCE_B2B, TYPE_EXPERIENCE_B2C, TYPE_SFCC_B2B, TYPE_SFCC_B2C, ORG_KIND } = require('../engine/salesforce-detect');
 const { SalesforceCliAdapter } = require('../connectors/salesforce-cli');
+const { windowsLoginArgs, safeBrowserUrl } = require('../lib/cli-spawn');
 const { salesforceMcpCommand } = require('../connectors/salesforce-mcp');
 const { McpClient } = require('../connectors/mcp');
 const { classifyStory } = require('../engine/classifier');
@@ -42,6 +43,18 @@ test('loginPlan uses verified sf org login web flags only', () => {
   assert.equal(sfcc.action, 'open-url');
   assert.equal(sfcc.loginKind, 'sfcc');
   assert.equal(sfcc.loginUrl, 'https://account.demandware.com');
+});
+
+test('Windows login opens sf org login web in a visible console', () => {
+  const args = windowsLoginArgs('C:\\npm\\sf.cmd', ['org', 'login', 'web', '--alias', 'acme-qa', '--instance-url', 'https://login.salesforce.com']);
+  assert.deepEqual(args.slice(0, 6), ['/d', '/c', 'start', '"Salesforce login"', 'cmd.exe', '/k']);
+  assert.equal(args[6], 'C:\\npm\\sf.cmd org login web --alias acme-qa --instance-url https://login.salesforce.com');
+  const spaced = windowsLoginArgs('C:\\Program Files\\sf.cmd', ['org', 'login', 'web']);
+  assert.equal(spaced[6], '""C:\\Program Files\\sf.cmd" org login web"');
+  assert.equal(safeBrowserUrl('https://login.salesforce.com'), 'https://login.salesforce.com');
+  assert.equal(safeBrowserUrl('https://account.demandware.com/on/demandware.store/Sites-Site'), 'https://account.demandware.com/on/demandware.store/Sites-Site');
+  assert.equal(safeBrowserUrl('http://login.salesforce.com'), '');
+  assert.throws(() => windowsLoginArgs('sf.cmd', ['org', 'a&b']));
 });
 
 test('sanitizeOrgDisplay strips tokens and masks username', () => {
@@ -168,14 +181,18 @@ test('normaliseDescribe turns CLI picklist objects into strings', () => {
   assert.deepEqual(again.fields[0].picklistValues, ['Hot', 'Warm']);
 });
 
-test('Salesforce MCP command gets --orgs so the server can start', () => {
+test('Salesforce MCP command allows every org', () => {
   assert.equal(
     salesforceMcpCommand('npx -y @salesforce/mcp@0.30.15', { sfOrg: 'tnsiSandbox', integrationConfig: {} }),
-    'npx -y @salesforce/mcp@0.30.15 --orgs tnsiSandbox --toolsets orgs,data --no-telemetry',
+    'npx -y @salesforce/mcp@0.30.15 --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry',
   );
   assert.equal(
     salesforceMcpCommand('npx -y @salesforce/mcp --orgs DEFAULT_TARGET_ORG', { sfOrg: 'other' }),
-    'npx -y @salesforce/mcp --orgs DEFAULT_TARGET_ORG',
+    'npx -y @salesforce/mcp --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry',
+  );
+  assert.equal(
+    salesforceMcpCommand('npx -y @salesforce/mcp --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry'),
+    'npx -y @salesforce/mcp --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry',
   );
   assert.equal(salesforceMcpCommand('npx -y @postman/postman-mcp-server', { sfOrg: 'x' }), 'npx -y @postman/postman-mcp-server');
 });

@@ -398,7 +398,7 @@
             <p class="conn-status-line wrap">${sf.status === 'demo' || p.mode === 'demo' ? 'Demo — backend tests use the simulator, no live org.' : sf.status === 'connected' || sf.status === 'configured' ? (sf.label || 'Salesforce is connected.') : (sf.label || 'Not connected.')}</p>
             ${C.kv([['Mode', p.mode === 'demo' ? 'Demo (no org)' : 'Live org'], ['Org kind', p.orgKind || sf.orgKind || sfDet.orgKind || '—'], ['Login URL', p.instanceUrl ? h`<span class="mono small wrap">${p.instanceUrl}</span>` : '—'], ['Detected APIs', sfTypes.length ? sfTypes.join(' · ') : '—'], ['Org id', sf.orgId || sfDet.orgId || '—'], ['Edition', sf.edition || sfDet.edition || '—'], ['Last test', lastTest.salesforce ? plainSf(lastTest.salesforce).text : 'Not tested yet']])}
             ${sf.explanation || sfDet.explanation ? h`<p class="small muted mt wrap">${sf.explanation || sfDet.explanation}</p>` : ''}
-            <p class="small muted mt">${p.mode === 'demo' || sf.status === 'demo' ? 'Test the demo, or Log in to a live org (opens the Salesforce login page).' : (sf.status === 'connected' || sf.status === 'configured' ? 'Logged in. Test to refresh identity and detected API types. Edit only for MCP / optional connected-app.' : 'Enter the org URL and Log in. A browser window opens — finish signing in there, then Test. Do not paste an API key.')}</p>
+            <p class="small muted mt">${p.mode === 'demo' || sf.status === 'demo' ? 'Test the demo, or Log in to a live org (opens the Salesforce login page).' : (sf.status === 'connected' || sf.status === 'configured' ? 'Logged in. Test to refresh identity and detected API types. Edit only for MCP / optional connected-app.' : 'Log in opens the Salesforce login page in your browser. Finish signing in, then Test. Use Edit to set a My Domain, sandbox, or Commerce Cloud URL.')}</p>
             <div class="form-actions mt">
               <button class="btn primary" data-act="test">${ic('refresh')} Test connection</button>
               <button class="btn" data-act="login-sf">${ic('link')} Log in</button>
@@ -1121,14 +1121,7 @@
         pane.querySelectorAll('[data-sf-mode]').forEach((b) => b.classList.toggle('on', b.dataset.sfMode === 'live'));
       }
       if (connUi.sf !== 'status') await saveSf();
-      const instanceUrl = val('instanceUrl') || p.instanceUrl;
-      if (!instanceUrl && connUi.sf === 'status') {
-        connUi.sf = 'connect';
-        wiz.sfMode = 'live';
-        draw();
-        toast('Enter the org login URL, then Log in.', 'warn');
-        return;
-      }
+      const instanceUrl = val('instanceUrl') || p.instanceUrl || '';
       const r = await api.post(`/api/projects/${p.id}/connection/login?target=salesforce`, { instanceUrl, sfOrg: val('sfOrg') || p.sfOrg });
       showOut('sf', resultCallout({ ok: true, text: r.text || r.title }));
       toast(r.title || 'Login opened. Finish in the browser, then Test.', 'ok');

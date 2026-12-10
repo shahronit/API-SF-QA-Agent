@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { findBin, runCli, spawnDetached, openUrl } = require('../lib/cli-spawn');
+const { findBin, runCli, spawnLoginWindow, openUrl } = require('../lib/cli-spawn');
 const { config } = require('../config');
 const { ConnectorError, normaliseDescribe } = require('./salesforce');
 const { loginPlan, sanitizeOrgDisplay, classifyLoginUrl, restApiOrigin, ensureSalesforceRestPath } = require('./salesforce-org');
@@ -143,7 +143,16 @@ class SalesforceCliAdapter {
     const plan = loginPlan(instanceUrl, { alias, bin: this.bin });
     if (!plan.ok) return plan;
     if (plan.action === 'open-url') {
-      openUrl(plan.loginUrl);
+      const opened = openUrl(plan.loginUrl);
+      if (!process.env.NODE_TEST_CONTEXT && opened == null) {
+        return {
+          ok: false,
+          title: 'Could not open the Commerce Cloud login page.',
+          cause: 'The login URL could not be handed to the browser.',
+          action: 'Open the login URL from the message in your browser, then click Test.',
+          loginUrl: plan.loginUrl,
+        };
+      }
       return {
         ok: true,
         started: true,
@@ -153,10 +162,19 @@ class SalesforceCliAdapter {
         host: plan.classified && plan.classified.host,
         command: `open ${plan.loginUrl}`,
         title: 'Commerce Cloud login opened.',
-        text: 'Account Manager / Business Manager opened in your browser. Sign in there (this is not Core login.salesforce.com). Then click Test — we will detect SFCC and auto-connect OCAPI/SCAPI testers. Nothing is stored in this app.',
+        text: 'Account Manager / Business Manager opened in your browser. Sign in there. Then click Test — we will detect SFCC and auto-connect OCAPI/SCAPI testers. Nothing is stored in this app.',
       };
     }
-    spawnDetached(this.bin, plan.args, { cwd: config.root });
+    try {
+      spawnLoginWindow(this.bin, plan.args, { cwd: config.root });
+    } catch (e) {
+      return {
+        ok: false,
+        title: 'Salesforce login did not start.',
+        cause: e.message,
+        action: 'Use a https login URL and an alias made of letters, numbers, dots, and dashes, then Log in again.',
+      };
+    }
     const shown = `${path.basename(this.bin)} org login web --instance-url ${plan.loginUrl}${alias ? ` --alias ${alias}` : ''}`;
     return {
       ok: true,
@@ -167,7 +185,7 @@ class SalesforceCliAdapter {
       loginUrl: plan.loginUrl,
       command: shown,
       title: 'Salesforce login started.',
-      text: `Salesforce CLI is opening ${plan.loginUrl} in your browser (loopback OAuth). Finish signing in, then click Test. Tokens stay in Salesforce CLI, not this app.`,
+      text: `A Salesforce window is opening ${plan.loginUrl} in your browser. Finish signing in, then click Test. Leave that window open until login finishes. Tokens stay in Salesforce CLI, not this app.`,
     };
   }
 

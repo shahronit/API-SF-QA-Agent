@@ -131,13 +131,73 @@ function spawnDetached(bin, args, { cwd } = {}) {
   return child.pid || null;
 }
 
+/** https URL safe to pass to `cmd /c start` (quoted). Rejects quotes and cmd metacharacters. */
+function safeBrowserUrl(url) {
+  const href = String(url || '').trim();
+  if (!/^https:\/\/[^\s"]+$/i.test(href)) return '';
+  if (/[\r\n"%^&|<>]/.test(href)) return '';
+  return href;
+}
+
+/**
+ * Arguments for `cmd /c start "Salesforce login" cmd /k <sf org login web ...>`.
+ * The CLI must be the /k command itself. A nested .cmd file makes the npm shim
+ * close the window, so the login page never stays on screen.
+ * Throws if a value contains a cmd metacharacter.
+ */
+function windowsLoginArgs(bin, args) {
+  const tokens = [bin, ...(args || [])].map((s) => {
+    const v = String(s);
+    if (!v || /[\r\n"%^&|<>]/.test(v)) {
+      throw new Error('Login command contains a character the Windows console cannot run safely.');
+    }
+    return /\s/.test(v) ? `"${v}"` : v;
+  });
+  const inner = tokens.join(' ');
+  // cmd.exe /k strips one quote pair when the line contains more than two quotes.
+  // A path with spaces is already quoted, so add one extra quote for that case only.
+  const command = tokens.some((v) => v.startsWith('"')) ? `"${inner}"` : inner;
+  return ['/d', '/c', 'start', '"Salesforce login"', 'cmd.exe', '/k', command];
+}
+
+/**
+ * Start a CLI login in a visible console on Windows.
+ * `spawnDetached` hides `*.cmd` (windowsHide) and drops stdio, so `sf org login web`
+ * never shows its browser. A new console lets the CLI open the login page.
+ */
+function spawnLoginWindow(bin, args, { cwd } = {}) {
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  if (process.platform !== 'win32') return spawnDetached(bin, args, { cwd });
+  const child = spawn(process.env.comspec || 'cmd.exe', windowsLoginArgs(bin, args), {
+    detached: true,
+    stdio: 'ignore',
+    windowsVerbatimArguments: true,
+    windowsHide: false,
+    cwd: cwd || process.cwd(),
+    env: childEnv(),
+  });
+  child.unref();
+  return child.pid || null;
+}
+
 /** Open a URL in the default browser (Core/SFCC login pages). No-op in tests. */
 function openUrl(url) {
   const href = String(url || '').trim();
   if (!href || process.env.NODE_TEST_CONTEXT) return null;
   if (process.platform === 'darwin') return spawnDetached('open', [href]);
-  if (process.platform === 'win32') return spawnDetached('cmd', ['/c', 'start', '', href]);
+  if (process.platform === 'win32') {
+    const safe = safeBrowserUrl(href);
+    if (!safe) return null;
+    const child = spawn(process.env.comspec || 'cmd.exe', ['/d', '/c', 'start', '""', `"${safe}"`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsVerbatimArguments: true,
+      windowsHide: false,
+    });
+    child.unref();
+    return child.pid || null;
+  }
   return spawnDetached('xdg-open', [href]);
 }
 
-module.exports = { extraBinDirs, findBin, childEnv, runCli, spawnDetached, spawnCompat, openUrl };
+module.exports = { extraBinDirs, findBin, childEnv, runCli, spawnDetached, spawnCompat, openUrl, spawnLoginWindow, windowsLoginArgs, safeBrowserUrl };

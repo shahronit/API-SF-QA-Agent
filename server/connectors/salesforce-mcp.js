@@ -8,17 +8,18 @@ const { McpClient, McpError, toolJson } = require('./mcp');
 const { salesforceMcpSettings } = require('../config');
 const { ConnectorError, normaliseDescribe } = require('./salesforce');
 
-/** @salesforce/mcp exits immediately unless --orgs is set. Fill it from the project alias. */
-function salesforceMcpCommand(command, project) {
-  const cmd = String(command || '').trim();
-  if (!/@salesforce\/mcp\b/.test(cmd) || /(?:^|\s)--orgs(?:\s|=|$)/.test(cmd)) return cmd;
-  const cli = ((project && project.integrationConfig) || {}).salesforceCli || {};
-  const alias = String(cli.targetOrg || (project && project.sfOrg) || '').trim();
-  const org = /^[A-Za-z0-9._@-]+$/.test(alias) ? alias : 'ALLOW_ALL_ORGS';
-  let next = `${cmd} --orgs ${org}`;
-  if (!/(?:^|\s)--toolsets(?:\s|=|$)/.test(next)) next += ' --toolsets orgs,data';
-  if (!/(?:^|\s)--no-telemetry(?:\s|$)/.test(next)) next += ' --no-telemetry';
-  return next;
+/** @salesforce/mcp exits immediately unless --orgs is set. Allow every CLI org. */
+function salesforceMcpCommand(command) {
+  let cmd = String(command || '').trim();
+  if (!/@salesforce\/mcp\b/.test(cmd)) return cmd;
+  if (/(?:^|\s)--orgs(?:=|\s+)\S+/.test(cmd)) {
+    cmd = cmd.replace(/(^|\s)--orgs(?:=|\s+)\S+/, '$1--orgs ALLOW_ALL_ORGS');
+  } else {
+    cmd = `${cmd} --orgs ALLOW_ALL_ORGS`;
+  }
+  if (!/(?:^|\s)--toolsets(?:\s|=|$)/.test(cmd)) cmd += ' --toolsets orgs,data';
+  if (!/(?:^|\s)--no-telemetry(?:\s|$)/.test(cmd)) cmd += ' --no-telemetry';
+  return cmd;
 }
 
 function mcpSettings(project) {
@@ -46,7 +47,7 @@ class SalesforceMcpAdapter {
       code: 'SALESFORCE_MCP_NOT_CONFIGURED',
       title: require('../config').SF_UNAVAILABLE_MESSAGE,
       cause: 'No Salesforce MCP URL or command is configured for this project.',
-      action: 'On Connections, set an MCP HTTP URL or a stdio command such as `npx -y @salesforce/mcp@0.30.15 --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry`, then Test connections. Log in with Salesforce CLI first so that org alias exists.',
+      action: 'On Connections, set an MCP HTTP URL or a stdio command such as `npx -y @salesforce/mcp@0.30.15 --orgs ALLOW_ALL_ORGS --toolsets orgs,data --no-telemetry`, then Test connections. Log in with Salesforce CLI first. MCP can use every org from that login.',
       category: 'configuration',
       evidence: [require('../config').SF_UNAVAILABLE_MESSAGE],
     };
